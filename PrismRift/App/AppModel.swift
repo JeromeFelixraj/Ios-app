@@ -80,7 +80,7 @@ final class AppModel: ObservableObject {
         feelPreset = d.integer(forKey: "feel")
         selectedMode = GameMode(rawValue: d.string(forKey: "mode") ?? "") ?? .solo
         bestWave = d.integer(forKey: "bestWave")
-        onlineServer = d.string(forKey: "onlineServer") ?? AppModel.defaultServer
+        onlineServer = d.string(forKey: "onlineServer") ?? ""
         feel.preset = feelPreset
     }
 
