@@ -14,6 +14,19 @@ struct RootView: View {
             case .results: ResultsView()
             case .soloResults: SoloResultsView()
             }
+            if app.reconnecting {
+                VStack(spacing: 4) {
+                    Text("CONNECTION LOST").font(Theme.display(20)).foregroundStyle(.white)
+                    HStack(spacing: 8) {
+                        ProgressView().tint(.white)
+                        Text("Reconnecting…").font(Theme.label(13, .heavy)).foregroundStyle(.white.opacity(0.9))
+                    }
+                }
+                .padding(.horizontal, 22).padding(.vertical, 12)
+                .background(RoundedRectangle(cornerRadius: 14).fill(Color(hex: 0xB3261E).opacity(0.92)))
+                .allowsHitTesting(false)
+                .accessibilityElement(children: .combine)
+            }
             if let t = app.toast {
                 VStack {
                     Text(t).font(Theme.label(14, .heavy)).foregroundStyle(.white)
@@ -102,7 +115,7 @@ struct HowToView: View {
     @EnvironmentObject var app: AppModel
     @State private var showSettings = false
     private let steps: [(String, String, String)] = [
-        ("wifi", "SAME NETWORK", "Everyone joins one Wi-Fi, or one phone's hotspot. No internet needed. iPhones and Android phones can share a room."),
+        ("wifi", "LOCAL OR ONLINE", "Indoors: everyone on one Wi-Fi or hotspot, no internet needed. Large area: an online room over mobile data. iPhones and Android phones share rooms."),
         ("person.3.fill", "CREATE OR JOIN", "One player picks a mode and taps Create room. The others type the 7-letter code and tap Join room."),
         ("figure.stand", "SCAN YOUR BODY", "A friend holds your phone and films you: front, a slow turn, back, another turn. The game learns your clothes."),
         ("scope", "FIGHT", "Aim the crosshair at a player and fire. Pick up yellow ammo and green health crystals by walking to them or aiming at them."),
@@ -156,10 +169,13 @@ struct LobbyView: View {
                         Label("LEAVE", systemImage: "chevron.left").font(Theme.label(13, .heavy)).foregroundStyle(.white).frame(minHeight: 44)
                     }
                     Text(app.mode == "teams" ? "CLASH SQUAD" : "FREE FOR ALL").font(Theme.display(26)).foregroundStyle(.white)
+                    Label(app.online ? "ONLINE ROOM" : "LOCAL ROOM", systemImage: app.online ? "antenna.radiowaves.left.and.right" : "wifi")
+                        .font(Theme.label(11, .heavy)).foregroundStyle(app.online ? Color(hex: 0x6CC0FF) : Theme.accent)
                     Text("ROOM CODE").font(Theme.label(11, .heavy)).foregroundStyle(Theme.text2)
-                    Text(app.roomCode).font(.system(size: 44, weight: .black, design: .monospaced)).foregroundStyle(Theme.accent)
+                    Text(app.roomCode.isEmpty ? "…" : app.roomCode).font(.system(size: 44, weight: .black, design: .monospaced)).foregroundStyle(Theme.accent)
                         .textSelection(.enabled)
-                    Text("Friends on the same Wi-Fi or hotspot type this code to join.").font(Theme.body(12)).foregroundStyle(Theme.text2)
+                    Text(app.online ? "Friends anywhere type this code to join, on mobile data or any internet."
+                                    : "Friends on the same Wi-Fi or hotspot type this code to join.").font(Theme.body(12)).foregroundStyle(Theme.text2)
                     Spacer()
                     SlantButton(title: app.me?.scanned == true ? "RE-SCAN MY BODY" : "SCAN MY BODY", colors: [Color(hex: 0x2E9BFF), Color(hex: 0x1C6FD1)],
                                 height: 50, font: Theme.display(18)) { app.showScan() }
@@ -193,7 +209,7 @@ struct LobbyView: View {
         HStack(spacing: 12) {
             RoundedRectangle(cornerRadius: 4).fill(Color(hex: Palette.of(p))).frame(width: 8, height: 34)
             VStack(alignment: .leading, spacing: 1) {
-                Text(p.name + (p.id == app.myId ? " (you)" : "") + (p.id == 1 ? " · HOST" : "")).font(Theme.label(15, .heavy)).foregroundStyle(.white)
+                Text(p.name + (p.id == app.myId ? " (you)" : "") + (p.id == app.hostId ? " · HOST" : "") + (p.online ? "" : " · RECONNECTING")).font(Theme.label(15, .heavy)).foregroundStyle(.white)
                 Text(p.team >= 0 ? "TEAM \(Palette.teamNames[p.team])" : Palette.colorNames[p.color % 8].uppercased())
                     .font(Theme.label(10, .heavy)).foregroundStyle(Color(hex: Palette.of(p)))
             }

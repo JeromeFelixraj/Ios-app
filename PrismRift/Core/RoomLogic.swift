@@ -19,6 +19,9 @@ public final class RoomLogic {
     public private(set) var score = [0, 0]
     private var intermissionUntil: Int64 = 0
     private var lastWinner = -2
+    private var tokens: [Int: String] = [:]
+    /// How long a lost phone's seat is kept for it to reconnect.
+    public static let seatHoldMs: Int64 = 45_000
 
     public init(mode: String, clock: @escaping () -> Int64 = nowMs) {
         self.mode = mode
@@ -40,14 +43,44 @@ public final class RoomLogic {
         }
         let trimmed = String(raw.prefix(16)).trimmingCharacters(in: .whitespaces)
         players.append(PlayerInfo(id: id, name: trimmed.isEmpty ? "Player \(id)" : trimmed, team: team, color: color))
-        var out: [Out] = [.to(id, ["t": "welcome", "id": id, "host": id == 1])]
+        let token = Self.makeToken()
+        tokens[id] = token
+        var out: [Out] = [.to(id, ["t": "welcome", "id": id, "host": id == 1, "token": token])]
         for p in players { if let prof = profiles[p.id] { out.append(.to(id, ["t": "sig", "id": p.id, "prof": prof])) } }
         out.append(.all(state()))
         return (id, nil, out)
     }
 
+    /// A phone that lost its link came back with its id and secret token.
+    public func rejoin(id: Int, token: String) -> (ok: Bool, reject: String?, out: [Out]) {
+        guard let i = idx(id), let t = tokens[id], !token.isEmpty, t == token else {
+            return (false, "Your seat in this room is gone. Join again with the code.", [])
+        }
+        players[i].online = true
+        players[i].seatHeldUntil = 0
+        var out: [Out] = [.to(id, ["t": "welcome", "id": id, "host": id == 1, "token": t, "rejoined": true])]
+        for p in players { if let prof = profiles[p.id] { out.append(.to(id, ["t": "sig", "id": p.id, "prof": prof])) } }
+        out.append(.all(state()))
+        if phase == "match" { out.append(.to(id, ["t": "start"])) }
+        return (true, nil, out)
+    }
+
+    /// The link to a phone died without a goodbye: hold its seat for a while.
+    public func disconnect(_ id: Int) -> [Out] {
+        guard let i = idx(id) else { return [] }
+        players[i].online = false
+        players[i].seatHeldUntil = clock() + Self.seatHoldMs
+        return [.all(state())]
+    }
+
+    static func makeToken() -> String {
+        let a = Array("abcdefghijkmnpqrstuvwxyz23456789")
+        return String((0..<20).map { _ in a[Int.random(in: 0..<a.count)] })
+    }
+
     public func message(_ m: JSON, from id: Int) -> [Out] {
         switch m.str("t") {
+        case "ping": return [.to(id, ["t": "pong"])]
         case "sig":
             guard let prof = m.obj("prof"), let i = idx(id) else { return [] }
             profiles[id] = prof
@@ -76,6 +109,7 @@ public final class RoomLogic {
         guard let i = idx(id) else { return [] }
         players.remove(at: i)
         profiles[id] = nil
+        tokens[id] = nil
         return [.all(["t": "left", "id": id]), .all(state())]
     }
 
@@ -152,7 +186,9 @@ public final class RoomLogic {
     /// Called four times a second by the host.
     public func tick() -> [Out] {
         let now = clock()
-        guard phase == "match" else { return [] }
+        var freed: [Out] = []
+        for p in players where !p.online && p.seatHeldUntil > 0 && now >= p.seatHeldUntil { freed += drop(p.id) }
+        guard phase == "match" else { return freed }
         if mode == "teams" {
             for i in players.indices where players[i].downed && now >= players[i].bleedAt { players[i].downed = false }
             if intermissionUntil > 0 && now >= intermissionUntil { startRound() }
@@ -163,13 +199,13 @@ public final class RoomLogic {
             }
             if now >= matchEndsAt { phase = "over" }
         }
-        return [.all(state())]
+        return freed + [.all(state())]
     }
 
     public func state() -> JSON {
         let now = clock()
         return [
-            "t": "state", "phase": phase, "mode": mode,
+            "t": "state", "phase": phase, "mode": mode, "host": 1,
             "timeLeft": phase == "match" ? max(0, matchEndsAt - now) : 0,
             "round": round, "s0": score[0], "s1": score[1], "lastWinner": lastWinner,
             "intermission": intermissionUntil > 0 ? max(0, intermissionUntil - now) : 0,

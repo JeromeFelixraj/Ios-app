@@ -8,6 +8,7 @@ final class GameServer {
     private let q = DispatchQueue(label: "prism.server")
     private var listener: NWListener?
     private var conns: [Int: NWConnection] = [:]
+    private var lastHeard: [Int: Date] = [:]
     private var timer: DispatchSourceTimer?
 
     init(mode: String) { logic = RoomLogic(mode: mode) }
@@ -30,7 +31,13 @@ final class GameServer {
         }
         let t = DispatchSource.makeTimerSource(queue: q)
         t.schedule(deadline: .now() + 0.25, repeating: 0.25)
-        t.setEventHandler { [weak self] in guard let self else { return }; self.dispatch(self.logic.tick()) }
+        t.setEventHandler { [weak self] in
+            guard let self else { return }
+            // a phone silent for 30 s has gone: hold its seat
+            let now = Date()
+            for (id, at) in self.lastHeard where now.timeIntervalSince(at) > 30 { self.lost(id) }
+            self.dispatch(self.logic.tick())
+        }
         t.resume()
         timer = t
     }
@@ -55,21 +62,34 @@ final class GameServer {
                 for line in Wire.takeLines(&buffer) {
                     guard let m = Wire.decode(line) else { continue }
                     if playerId < 0 {
-                        guard m.str("t") == "hello" else { continue }
-                        let r = self.logic.hello(name: m.str("name"))
-                        if let reason = r.reject {
+                        let out: [RoomLogic.Out], reason: String?, id: Int?
+                        switch m.str("t") {
+                        case "hello":
+                            let r = self.logic.hello(name: m.str("name")); out = r.out; reason = r.reject; id = r.id
+                        case "rejoin":
+                            let r = self.logic.rejoin(id: m.int("id"), token: m.str("token"))
+                            out = r.out; reason = r.reject; id = r.ok ? m.int("id") : nil
+                        default: continue
+                        }
+                        if let reason {
                             c.send(content: Wire.encode(["t": "reject", "reason": reason]), completion: .contentProcessed { _ in c.cancel() })
                             return
                         }
-                        playerId = r.id!
+                        playerId = id!
+                        if let old = self.conns[playerId], old !== c { old.cancel() }
                         self.conns[playerId] = c
-                        self.dispatch(r.out)
+                        self.lastHeard[playerId] = Date()
+                        self.dispatch(out)
+                    } else if m.str("t") == "leave" {
+                        self.drop(playerId)
+                        return
                     } else {
+                        self.lastHeard[playerId] = Date()
                         self.dispatch(self.logic.message(m, from: playerId))
                     }
                 }
                 if done || error != nil {
-                    if playerId > 0 { self.drop(playerId) } else { c.cancel() }
+                    if playerId > 0, self.conns[playerId] === c { self.lost(playerId) } else { c.cancel() }
                     return
                 }
                 receive()
@@ -78,10 +98,19 @@ final class GameServer {
         receive()
     }
 
+    /// Left on purpose: free the seat now.
     private func drop(_ id: Int) {
+        conns.removeValue(forKey: id)?.cancel()
+        lastHeard[id] = nil
+        dispatch(logic.drop(id))
+    }
+
+    /// Link died: keep the seat for 45 s so the phone can rejoin.
+    private func lost(_ id: Int) {
         guard let c = conns.removeValue(forKey: id) else { return }
         c.cancel()
-        dispatch(logic.drop(id))
+        lastHeard[id] = nil
+        dispatch(logic.disconnect(id))
     }
 
     private func dispatch(_ outs: [RoomLogic.Out]) {
@@ -98,12 +127,13 @@ final class GameServer {
     private func send(_ id: Int, _ d: Data) {
         guard let c = conns[id] else { return }
         c.send(content: d, completion: .contentProcessed { [weak self] err in
-            if err != nil { self?.q.async { self?.drop(id) } }
+            if err != nil { self?.q.async { self?.lost(id) } }
         })
     }
 }
 
-/// One per phone. Talks to the host and delivers every message on the main thread.
+/// One link to a room: a phone on the same Wi-Fi, or the online relay server. Sends the given first line
+/// (hello, create, join or rejoin), keeps the link alive with pings, and delivers every message on the main thread.
 final class GameClient {
     var onMessage: (JSON) -> Void = { _ in }
     var onDisconnected: () -> Void = {}
@@ -111,23 +141,26 @@ final class GameClient {
     private let q = DispatchQueue(label: "prism.client")
     private var closed = false
     private var ready = false
+    private var lastHeard = Date()
+    private var pinger: DispatchSourceTimer?
 
-    func connect(ip: String, name: String, onFail: @escaping (String) -> Void) {
+    func connect(host: String, port: UInt16 = Rules.port, first: JSON, failMsg: String, onFail: @escaping (String) -> Void) {
         let params = NWParameters.tcp
         if let tcp = params.defaultProtocolStack.transportProtocol as? NWProtocolTCP.Options {
             tcp.noDelay = true
             tcp.connectionTimeout = 6
         }
-        let c = NWConnection(host: NWEndpoint.Host(ip), port: NWEndpoint.Port(rawValue: Rules.port)!, using: params)
+        let c = NWConnection(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: port) ?? NWEndpoint.Port(rawValue: Rules.port)!, using: params)
         conn = c
-        let failMsg = "Couldn't reach the room. Check the code and that you're on the same Wi-Fi or hotspot."
         c.stateUpdateHandler = { [weak self] state in
             guard let self else { return }
             switch state {
             case .ready:
                 self.ready = true
-                self.send(["t": "hello", "name": name])
+                self.lastHeard = Date()
+                self.send(first)
                 self.receive(Data())
+                self.startPings()
             case .waiting, .failed:
                 if !self.ready && !self.closed {
                     self.closed = true
@@ -146,12 +179,25 @@ final class GameClient {
         }
     }
 
+    /// Ping every 4 s; 12 s without hearing anything means the link is dead.
+    private func startPings() {
+        let t = DispatchSource.makeTimerSource(queue: q)
+        t.schedule(deadline: .now() + 4, repeating: 4)
+        t.setEventHandler { [weak self] in
+            guard let self, !self.closed else { return }
+            if Date().timeIntervalSince(self.lastHeard) > 12 { self.conn?.cancel(); self.lost(); return }
+            self.send(["t": "ping"])
+        }
+        t.resume()
+        pinger = t
+    }
+
     private func receive(_ carry: Data) {
         var buffer = carry
         conn?.receive(minimumIncompleteLength: 1, maximumLength: 256 * 1024) { [weak self] data, _, done, error in
             guard let self else { return }
-            if let data { buffer.append(data) }
-            let msgs = Wire.takeLines(&buffer).compactMap(Wire.decode)
+            if let data, !data.isEmpty { buffer.append(data); self.lastHeard = Date() }
+            let msgs = Wire.takeLines(&buffer).compactMap(Wire.decode).filter { $0.str("t") != "pong" }
             if !msgs.isEmpty { DispatchQueue.main.async { msgs.forEach { self.onMessage($0) } } }
             if done || error != nil { self.lost(); return }
             self.receive(buffer)
@@ -161,6 +207,7 @@ final class GameClient {
     private func lost() {
         guard !closed else { return }
         closed = true
+        pinger?.cancel(); pinger = nil
         DispatchQueue.main.async { self.onDisconnected() }
     }
 
@@ -168,9 +215,16 @@ final class GameClient {
         conn?.send(content: Wire.encode(o), completion: .contentProcessed { _ in })
     }
 
-    func close() {
+    /// Close without firing onDisconnected. Pass `leave` to free the seat at once.
+    func close(leave: Bool = false) {
         closed = true
-        conn?.cancel()
+        pinger?.cancel(); pinger = nil
+        guard let c = conn else { return }
         conn = nil
+        if leave && ready {
+            c.send(content: Wire.encode(["t": "leave"]), completion: .contentProcessed { _ in c.cancel() })
+        } else {
+            c.cancel()
+        }
     }
 }

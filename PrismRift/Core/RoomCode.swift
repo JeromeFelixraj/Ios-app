@@ -8,7 +8,8 @@ import Glibc
 /// Room codes encode the host's local IPv4 address, exactly like Android's RoomCode, so a code
 /// made on an iPhone can be typed on an Android phone and the other way round.
 public enum RoomCode {
-    static let alphabet = Array("23456789ABCDEFGHJKMNPQRSTUVWXYZ") // no 0/O/1/I/L
+    public static let onlineLength = 5
+    public static let alphabet = Array("23456789ABCDEFGHJKMNPQRSTUVWXYZ") // no 0/O/1/I/L
 
     public static func encode(_ ip: String) -> String? {
         let parts = ip.split(separator: ".").compactMap { UInt64($0) }

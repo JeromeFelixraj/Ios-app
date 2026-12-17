@@ -89,6 +89,10 @@ public struct PlayerInfo: Identifiable, Equatable {
     public var respawnAt: Int64 = 0
     public var downed = false
     public var bleedAt: Int64 = 0
+    /// False while the phone has lost its link and the room is holding its seat.
+    public var online = true
+    /// When a held seat is given up, if the phone doesn't come back (host only).
+    public var seatHeldUntil: Int64 = 0
 
     public init(id: Int, name: String, team: Int = -1, color: Int = 0) {
         self.id = id; self.name = name; self.team = team; self.color = color
@@ -97,7 +101,7 @@ public struct PlayerInfo: Identifiable, Equatable {
     public func toJSON(now: Int64) -> JSON {
         [
             "id": id, "name": name, "hp": hp, "alive": alive, "kills": kills, "deaths": deaths,
-            "scanned": scanned, "team": team, "color": color, "downed": downed,
+            "scanned": scanned, "team": team, "color": color, "downed": downed, "online": online,
             "bleedIn": downed ? max(0, bleedAt - now) : 0,
             "respawnIn": alive ? 0 : max(0, respawnAt - now),
         ]
@@ -110,6 +114,7 @@ public struct PlayerInfo: Identifiable, Equatable {
         p.kills = o.int("kills"); p.deaths = o.int("deaths")
         p.scanned = o.bool("scanned")
         p.downed = o.bool("downed")
+        p.online = o.bool("online", true)
         p.bleedAt = now + o.int64("bleedIn")
         p.respawnAt = now + o.int64("respawnIn")
         return p

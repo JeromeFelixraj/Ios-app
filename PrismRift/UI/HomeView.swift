@@ -56,6 +56,7 @@ struct HomeView: View {
     @EnvironmentObject var app: AppModel
     @State private var code = ""
     @State private var showSettings = false
+    @State private var choosingRoom = false
     @FocusState private var codeFocused: Bool
 
     var body: some View {
@@ -89,7 +90,9 @@ struct HomeView: View {
                     joinBox
                     Spacer()
                     SlantButton(title: app.selectedMode == .solo ? "PLAY" : "CREATE ROOM",
-                                height: 64, font: Theme.display(app.selectedMode == .solo ? 30 : 24)) { app.play() }
+                                height: 64, font: Theme.display(app.selectedMode == .solo ? 30 : 24)) {
+                        if app.selectedMode == .solo { app.play() } else { app.sfx.play("ui"); choosingRoom = true }
+                    }
                         .frame(width: 300)
                         .accessibilityHint(app.selectedMode == .solo ? "Starts a solo drone hunt" : "Opens a room on this network")
                 }
@@ -97,6 +100,7 @@ struct HomeView: View {
             .padding(.horizontal, 12)
             .padding(.bottom, 8)
             if showSettings { SettingsPanel(show: $showSettings) }
+            if choosingRoom { RoomKindPicker(show: $choosingRoom) }
         }
     }
 
@@ -174,16 +178,30 @@ struct SettingsPanel: View {
     var body: some View {
         ZStack {
             Color.black.opacity(0.6).ignoresSafeArea().onTapGesture { show = false }
-            VStack(alignment: .leading, spacing: 14) {
-                Text("SETTINGS").font(Theme.display(24)).foregroundStyle(.white)
-                Text("YOUR NAME").font(Theme.label(11, .heavy)).foregroundStyle(Theme.text2)
-                TextField("", text: $app.name, prompt: Text("Type your name").foregroundColor(.white.opacity(0.4)))
-                    .font(Theme.label(18, .heavy)).foregroundStyle(.white)
-                    .focused($nameFocused)
-                    .submitLabel(.done)
-                    .padding(.horizontal, 14).frame(height: 46)
-                    .background(RoundedRectangle(cornerRadius: 10).fill(Color.white.opacity(0.1)))
-                    .onChange(of: app.name) { _, v in if v.count > 16 { app.name = String(v.prefix(16)) } }
+            VStack(alignment: .leading, spacing: 10) {
+                Text("SETTINGS").font(Theme.display(22)).foregroundStyle(.white)
+                HStack(alignment: .top, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("YOUR NAME").font(Theme.label(11, .heavy)).foregroundStyle(Theme.text2)
+                        TextField("", text: $app.name, prompt: Text("Type your name").foregroundColor(.white.opacity(0.4)))
+                            .font(Theme.label(16, .heavy)).foregroundStyle(.white)
+                            .focused($nameFocused)
+                            .submitLabel(.done)
+                            .padding(.horizontal, 12).frame(height: 44)
+                            .background(RoundedRectangle(cornerRadius: 10).fill(Color.white.opacity(0.1)))
+                            .onChange(of: app.name) { _, v in if v.count > 16 { app.name = String(v.prefix(16)) } }
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("ONLINE SERVER").font(Theme.label(11, .heavy)).foregroundStyle(Theme.text2)
+                        TextField("", text: $app.onlineServer, prompt: Text("host or host:port").foregroundColor(.white.opacity(0.4)))
+                            .font(Theme.label(14, .heavy)).foregroundStyle(.white)
+                            .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
+                            .submitLabel(.done)
+                            .padding(.horizontal, 12).frame(height: 44)
+                            .background(RoundedRectangle(cornerRadius: 10).fill(Color.white.opacity(0.1)))
+                            .accessibilityHint("Address of the server used for large area rooms")
+                    }
+                }
                 Text("GAME FEEL").font(Theme.label(11, .heavy)).foregroundStyle(Theme.text2)
                 HStack(spacing: 8) {
                     ForEach(0..<3) { i in
@@ -198,10 +216,57 @@ struct SettingsPanel: View {
                 SlantButton(title: "DONE", height: 46, font: Theme.display(18)) { show = false }
             }
             .padding(22)
-            .frame(width: 440)
+            .frame(width: 520)
             .background(RoundedRectangle(cornerRadius: 20).fill(Theme.navy).shadow(radius: 30))
             .overlay(RoundedRectangle(cornerRadius: 20).stroke(Color.white.opacity(0.2), lineWidth: 1))
         }
         .onAppear { if app.name.isEmpty { nameFocused = true } }
+    }
+}
+
+
+/// Asked when creating a room: play on one Wi-Fi (fast, no internet) or online over mobile data (any distance).
+struct RoomKindPicker: View {
+    @EnvironmentObject var app: AppModel
+    @Binding var show: Bool
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.65).ignoresSafeArea().onTapGesture { show = false }
+            VStack(alignment: .leading, spacing: 14) {
+                Text("CREATE ROOM").font(Theme.display(24)).foregroundStyle(.white)
+                HStack(spacing: 14) {
+                    option(icon: "wifi", title: "LOCAL", tag: "RECOMMENDED INDOORS",
+                           text: "Everyone on the same Wi-Fi or one phone's hotspot. Fastest, no internet needed.",
+                           colors: [Theme.play, Theme.play2]) { show = false; app.createRoom(app.selectedMode.rawValue, online: false) }
+                    option(icon: "antenna.radiowaves.left.and.right", title: "LARGE AREA", tag: "MOBILE DATA · ONLINE",
+                           text: "Play outdoors over a big area. Each phone uses its own mobile data or any internet.",
+                           colors: [Color(hex: 0x2E9BFF), Color(hex: 0x1C63C9)]) { show = false; app.createRoom(app.selectedMode.rawValue, online: true) }
+                }
+                GhostButton(title: "CANCEL", height: 40) { show = false }
+            }
+            .padding(22)
+            .frame(maxWidth: 620)
+            .background(RoundedRectangle(cornerRadius: 18).fill(Theme.navy))
+            .overlay(RoundedRectangle(cornerRadius: 18).stroke(Color.white.opacity(0.18)))
+        }
+    }
+
+    private func option(icon: String, title: String, tag: String, text: String, colors: [Color], action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 8) {
+                Image(systemName: icon).font(.system(size: 26, weight: .bold)).foregroundStyle(.white)
+                Text(title).font(Theme.display(22)).foregroundStyle(.white)
+                Text(tag).font(Theme.label(10, .heavy)).foregroundStyle(Theme.gold)
+                Text(text).font(Theme.body(12)).foregroundStyle(.white.opacity(0.85))
+                    .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, minHeight: 170, alignment: .topLeading)
+            .background(RoundedRectangle(cornerRadius: 14).fill(LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing)))
+            .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.white.opacity(0.3), lineWidth: 1))
+        }
+        .buttonStyle(PressScale())
+        .accessibilityLabel("\(title), \(tag). \(text)")
     }
 }

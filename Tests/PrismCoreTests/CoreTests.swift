@@ -178,6 +178,33 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(d.boundsMax.x - d.boundsMin.x, 0.9, accuracy: 0.05)
     }
 
+    func testRejoinKeepsSeatWithToken() {
+        var now: Int64 = 1_000
+        let room = RoomLogic(mode: "ffa", clock: { now })
+        let a = room.hello(name: "Ana"), b = room.hello(name: "Ben")
+        guard case .to(_, let welcome) = b.out[0] else { return XCTFail("no welcome") }
+        let token = welcome.str("token")
+        XCTAssertEqual(token.count, 20)
+        XCTAssertEqual(room.state().int("host"), a.id)
+        // ping is answered with pong
+        if case .to(let id, let pong) = room.message(["t": "ping"], from: b.id!)[0] { XCTAssertEqual(id, b.id); XCTAssertEqual(pong.str("t"), "pong") }
+        _ = room.disconnect(b.id!)
+        XCTAssertEqual(room.players.count, 2, "seat is held")
+        XCTAssertFalse(room.players[1].online)
+        XCTAssertFalse(room.rejoin(id: b.id!, token: "wrong").ok)
+        let r = room.rejoin(id: b.id!, token: token)
+        XCTAssertTrue(r.ok)
+        guard case .to(_, let w2) = r.out[0] else { return XCTFail() }
+        XCTAssertTrue(w2.bool("rejoined"))
+        XCTAssertTrue(room.players[1].online)
+        // a seat not reclaimed within 45 s is freed
+        _ = room.disconnect(b.id!)
+        now += RoomLogic.seatHoldMs + 1
+        _ = room.tick()
+        XCTAssertEqual(room.players.map { $0.id }, [a.id!])
+        XCTAssertFalse(room.rejoin(id: b.id!, token: token).ok)
+    }
+
     func testLoadsTexturedHands() throws {
         let url = Bundle.module.url(forResource: "Fixtures/hands_pistol", withExtension: "glb")!
         let m = try GLBModel.parse(Data(contentsOf: url))

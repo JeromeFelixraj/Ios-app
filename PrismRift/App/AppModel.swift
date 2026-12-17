@@ -38,6 +38,7 @@ final class AppModel: ObservableObject {
     // room
     @Published var roomCode = ""
     @Published var isHost = false
+    @Published var hostId = 1
     @Published var myId = -1
     @Published var mode = "ffa"
     @Published var phase = "lobby"
@@ -48,6 +49,16 @@ final class AppModel: ObservableObject {
     var myProfile: Profile?
     private var server: GameServer?
     private var client: GameClient?
+    /// True for a large-area room on the online server.
+    @Published var online = false
+    /// The link dropped and we're trying to get our seat back.
+    @Published var reconnecting = false
+    /// Online server as "host" or "host:port". Empty until the server is set up.
+    @Published var onlineServer: String { didSet { UserDefaults.standard.set(onlineServer, forKey: "onlineServer") } }
+    private var token = ""
+    private var linkHost = ""
+    private var linkPort = Rules.port
+    private var reconnectUntil = Date.distantPast
 
     // solo results
     @Published var soloWave = 0
@@ -65,6 +76,7 @@ final class AppModel: ObservableObject {
         feelPreset = d.integer(forKey: "feel")
         selectedMode = GameMode(rawValue: d.string(forKey: "mode") ?? "") ?? .solo
         bestWave = d.integer(forKey: "bestWave")
+        onlineServer = d.string(forKey: "onlineServer") ?? ""
         feel.preset = feelPreset
     }
 
@@ -103,8 +115,9 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func createRoom(_ mode: String) {
+    func createRoom(_ mode: String, online: Bool = false) {
         guard let n = cleanName() else { return }
+        if online { createOnlineRoom(mode, name: n); return }
         guard let ip = RoomCode.localIP(), let code = RoomCode.encode(ip) else {
             showToast("Join a Wi-Fi network or turn on your hotspot first"); return
         }
@@ -114,36 +127,117 @@ final class AppModel: ObservableObject {
         server = s
         roomCode = code
         isHost = true
+        online = false
         self.mode = mode
         // give the listener a moment, then join our own room like everyone else
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.connect("127.0.0.1", n) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            self?.connect(host: "127.0.0.1", port: Rules.port, first: ["t": "hello", "name": n])
+        }
     }
 
-    func joinRoom(code: String) {
+    /// Large-area room through the online relay server.
+    func createOnlineRoom(_ mode: String, name: String) {
+        guard let (host, port) = parsedServer() else {
+            showToast("Set the online server address in Settings first"); return
+        }
+        leaveRoom(silent: true)
+        roomCode = ""
+        isHost = true
+        online = true
+        self.mode = mode
+        connect(host: host, port: port, first: ["t": "create", "mode": mode, "name": name])
+    }
+
+    /// "host" or "host:port" from settings.
+    func parsedServer() -> (String, UInt16)? {
+        let raw = onlineServer.trimmingCharacters(in: .whitespaces)
+        if raw.isEmpty { return nil }
+        if let colon = raw.lastIndex(of: ":"), !raw.hasPrefix("["), let p = UInt16(raw[raw.index(after: colon)...]) {
+            return (String(raw[..<colon]), p)
+        }
+        return (raw, Rules.port)
+    }
+
+    func joinRoom(code raw: String) {
         guard let n = cleanName() else { return }
+        let code = raw.trimmingCharacters(in: .whitespaces).uppercased()
+        if code.count == RoomCode.onlineLength {
+            guard code.allSatisfy({ RoomCode.alphabet.contains($0) }) else { showToast("That room code doesn't look right"); return }
+            guard let (host, port) = parsedServer() else { showToast("Set the online server address in Settings first"); return }
+            leaveRoom(silent: true)
+            roomCode = code; isHost = false; online = true
+            connect(host: host, port: port, first: ["t": "join", "code": code, "name": n])
+            return
+        }
         guard let ip = RoomCode.decode(code) else { showToast("That room code doesn't look right"); return }
         leaveRoom(silent: true)
-        roomCode = code.uppercased()
+        roomCode = code
         isHost = false
-        connect(ip, n)
+        online = false
+        connect(host: ip, port: Rules.port, first: ["t": "hello", "name": n])
     }
 
-    private func connect(_ ip: String, _ name: String) {
+    private var failMessage: String {
+        online ? "Couldn't reach the online server. Check your mobile data and the server address."
+               : "Couldn't reach the room. Check the code and that you're on the same Wi-Fi or hotspot."
+    }
+
+    private func connect(host: String, port: UInt16, first: JSON) {
+        linkHost = host; linkPort = port
         let c = GameClient()
         c.onMessage = { [weak self] m in self?.handle(m) }
-        c.onDisconnected = { [weak self] in
-            self?.showToast("Disconnected from the room")
-            self?.leaveRoom(silent: true)
+        c.onDisconnected = { [weak self, weak c] in
+            guard let self, let c, self.client === c else { return }
+            self.beginReconnect()
         }
         client = c
-        c.connect(ip: ip, name: name) { [weak self] msg in
-            self?.showToast(msg)
-            self?.leaveRoom(silent: true)
+        c.connect(host: host, port: port, first: first, failMsg: failMessage) { [weak self, weak c] msg in
+            guard let self, let c, self.client === c else { return }
+            self.showToast(msg)
+            self.leaveRoom(silent: true)
+        }
+    }
+
+    // MARK: reconnect: every 1.2 s for up to 40 s, asking for our old seat with the secret token
+
+    private func beginReconnect() {
+        guard myId > 0, !token.isEmpty else {
+            showToast("Disconnected from the room"); leaveRoom(silent: true); return
+        }
+        if !reconnecting {
+            reconnecting = true
+            reconnectUntil = Date().addingTimeInterval(40)
+        }
+        attemptRejoin()
+    }
+
+    private func attemptRejoin() {
+        guard reconnecting else { return }
+        if Date() > reconnectUntil {
+            reconnecting = false
+            showToast("Lost the room. Join again with the code.")
+            leaveRoom(silent: true)
+            return
+        }
+        var first: JSON = ["t": "rejoin", "id": myId, "token": token]
+        if online { first["code"] = roomCode }
+        let c = GameClient()
+        c.onMessage = { [weak self] m in self?.handle(m) }
+        c.onDisconnected = { [weak self, weak c] in
+            guard let self, let c, self.client === c else { return }
+            self.beginReconnect()
+        }
+        client = c
+        c.connect(host: linkHost, port: linkPort, first: first, failMsg: "") { [weak self, weak c] _ in
+            guard let self, let c, self.client === c else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in self?.attemptRejoin() }
         }
     }
 
     func leaveRoom(silent: Bool = false) {
-        client?.close(); client = nil
+        reconnecting = false
+        token = ""
+        client?.close(leave: true); client = nil
         server?.stop(); server = nil
         match?.stop(); match = nil
         players = []; profiles = [:]; myId = -1; phase = "lobby"; isHost = false
@@ -229,10 +323,20 @@ final class AppModel: ObservableObject {
 
     private func handle(_ m: JSON) {
         switch m.str("t") {
+        case "room":
+            roomCode = m.str("code").uppercased()
         case "welcome":
             myId = m.int("id")
+            isHost = m.bool("host")
+            let t = m.str("token")
+            if !t.isEmpty { token = t }
             if let p = myProfile { send(["t": "sig", "prof": p.toJSON()]) }
-            reset([.home, .lobby])
+            if m.bool("rejoined") {
+                reconnecting = false
+                feel.uiTick()
+            } else {
+                reset([.home, .lobby])
+            }
         case "reject":
             showToast(m.str("reason", "The room turned you away"))
             leaveRoom(silent: true)
@@ -257,6 +361,7 @@ final class AppModel: ObservableObject {
         mode = m.str("mode", "ffa")
         timeLeft = m.int64("timeLeft")
         players = m.arr("players").compactMap { ($0 as? JSON).map { PlayerInfo.from($0, now: now) } }
+        if m["host"] != nil { hostId = m.int("host", 1); isHost = hostId == myId }
         let present = Set(players.map { $0.id })
         profiles = profiles.filter { present.contains($0.key) }
         if screen == .match { match?.onRoundState(prev: prevRound, now: round) }
