@@ -35,7 +35,7 @@ You need **an Apple Developer account** (US$99 a year) to put it on an iPhone th
 **A. A Mac with Xcode 16 or newer**
 1. Open `PrismRift.xcodeproj`.
 2. Select the PrismRift target, Signing & Capabilities, choose your Team. Change the bundle ID if `co.peacehaven.prismrift` is taken.
-3. Plug in an iPhone (XS or newer, iOS 17+), press Run. For the store: Product > Archive > Distribute App.
+3. Plug in an iPhone (XS or newer, iOS 18+), press Run. For the store: Product > Archive > Distribute App.
 
 **B. No Mac: a cloud build service**
 - `codemagic.yaml` is ready for [Codemagic](https://codemagic.io): push this folder to a GitHub repo, add it in Codemagic,

@@ -3,7 +3,7 @@ name: PrismRift
 options:
   bundleIdPrefix: co.peacehaven
   deploymentTarget:
-    iOS: "17.0"
+    iOS: "18.0"
 targets:
   PrismRift:
     type: application

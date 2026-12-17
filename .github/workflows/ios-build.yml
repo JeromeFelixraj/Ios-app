@@ -2,6 +2,8 @@
 # Sign and install it with Sideloadly (free Apple ID) over a USB cable.
 name: iOS build
 on: [push, workflow_dispatch]
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: macos-15
@@ -16,8 +18,9 @@ jobs:
           set -o pipefail
           xcodebuild -project PrismRift.xcodeproj -scheme PrismRift -configuration Release \
             -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build 2>&1 | tee build.log | grep -E "error:|warning: unre|BUILD" || true
-          test -d build/Build/Products/Release-iphoneos/PrismRift.app
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build > build.log 2>&1 || true
+          grep -E "error:" build.log | sort -u | head -150 || true
+          grep -q "BUILD SUCCEEDED" build.log
       - name: Package IPA
         run: |
           mkdir Payload && cp -R build/Build/Products/Release-iphoneos/PrismRift.app Payload/
@@ -26,6 +29,10 @@ jobs:
         with:
           name: PrismRift-unsigned-ipa
           path: PrismRift-unsigned.ipa
-      - name: Errors
-        if: failure()
-        run: grep -E "error:" build.log | head -80 || true
+      - name: Publish as the "latest-build" release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete latest-build --yes --cleanup-tag || true
+          gh release create latest-build PrismRift-unsigned.ipa --title "Latest iPhone build" \
+            --notes "Unsigned build of ${GITHUB_SHA::7}. Install with Sideloadly and your Apple ID." --prerelease
