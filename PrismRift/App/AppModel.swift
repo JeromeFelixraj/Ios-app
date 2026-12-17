@@ -127,7 +127,7 @@ final class AppModel: ObservableObject {
         server = s
         roomCode = code
         isHost = true
-        online = false
+        self.online = false
         self.mode = mode
         // give the listener a moment, then join our own room like everyone else
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
