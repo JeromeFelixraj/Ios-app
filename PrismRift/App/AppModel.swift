@@ -57,6 +57,8 @@ final class AppModel: ObservableObject {
     @Published var onlineServer: String { didSet { UserDefaults.standard.set(onlineServer, forKey: "onlineServer") } }
     private var token = ""
     private var linkHost = ""
+    /// Online server address without the room path, for rejoining.
+    private var linkBase = ""
     private var linkPort = Rules.port
     private var reconnectUntil = Date.distantPast
 
@@ -145,20 +147,29 @@ final class AppModel: ObservableObject {
         isHost = true
         online = true
         self.mode = mode
-        connect(host: host, port: port, first: ["t": "create", "mode": mode, "name": name])
+        connect(host: Self.route(host, "/create"), port: port, first: ["t": "create", "mode": mode, "name": name])
     }
 
     /// "host" or "host:port" from settings.
     func parsedServer() -> (String, UInt16)? {
         let raw = onlineServer.trimmingCharacters(in: .whitespaces)
         if raw.isEmpty { return nil }
-        // online server on a WebSocket, e.g. wss://prismrift.example.workers.dev
-        if raw.contains("://") { return (raw, 0) }
-        if raw.hasSuffix(".workers.dev") || raw.contains(".workers.dev/") { return ("wss://" + raw, 0) }
+        // online server on a WebSocket, e.g. wss://prismrift.example.workers.dev (https maps to wss)
+        var base = raw
+        while base.hasSuffix("/") { base.removeLast() }
+        if base.hasPrefix("https://") { return ("wss://" + base.dropFirst(8), 0) }
+        if base.hasPrefix("http://") { return ("ws://" + base.dropFirst(7), 0) }
+        if base.contains("://") { return (base, 0) }
+        if base.hasSuffix(".workers.dev") { return ("wss://" + base, 0) }
         if let colon = raw.lastIndex(of: ":"), !raw.hasPrefix("["), let p = UInt16(raw[raw.index(after: colon)...]) {
             return (String(raw[..<colon]), p)
         }
         return (raw, Rules.port)
+    }
+
+    /// The Cloudflare server picks the room from the URL path; a plain TCP server ignores it.
+    static func route(_ host: String, _ path: String) -> String {
+        host.contains("://") ? host + path : host
     }
 
     func joinRoom(code raw: String) {
@@ -169,7 +180,7 @@ final class AppModel: ObservableObject {
             guard let (host, port) = parsedServer() else { showToast("Set the online server address in Settings first"); return }
             leaveRoom(silent: true)
             roomCode = code; isHost = false; online = true
-            connect(host: host, port: port, first: ["t": "join", "code": code, "name": n])
+            connect(host: Self.route(host, "/room/" + code), port: port, first: ["t": "join", "code": code, "name": n])
             return
         }
         guard let ip = RoomCode.decode(code) else { showToast("That room code doesn't look right"); return }
@@ -187,6 +198,7 @@ final class AppModel: ObservableObject {
 
     private func connect(host: String, port: UInt16, first: JSON) {
         linkHost = host; linkPort = port
+        if online, let (base, _) = parsedServer() { linkBase = base }
         let c = GameClient()
         c.onMessage = { [weak self] m in self?.handle(m) }
         c.onDisconnected = { [weak self, weak c] in
@@ -231,7 +243,8 @@ final class AppModel: ObservableObject {
             self.beginReconnect()
         }
         client = c
-        c.connect(host: linkHost, port: linkPort, first: first, failMsg: "") { [weak self, weak c] _ in
+        let target = online ? Self.route(linkBase, "/room/" + roomCode) : linkHost
+        c.connect(host: target, port: linkPort, first: first, failMsg: "") { [weak self, weak c] _ in
             guard let self, let c, self.client === c else { return }
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in self?.attemptRejoin() }
         }
