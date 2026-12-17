@@ -121,6 +121,50 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(tracker.targetId, 2)
     }
 
+    func testTrainingSeparatesLookalikesAndKeepsOldProfiles() {
+        var rng = SystemRandomNumberGenerator()
+        func around(_ c: [Float], _ k: Float) -> [Float] { c.map { $0 + Float.random(in: -k...k, using: &rng) } }
+        let a0 = (0..<64).map { _ in Float.random(in: -1...1) }, b0 = (0..<64).map { _ in Float.random(in: -1...1) }
+        let a = Profile(colors: [], appleEmbs: (0..<12).map { _ in around(a0, 0.3) }, appleTorso: (0..<6).map { _ in around(a0, 0.3) }, shape: 1.1)
+        let b = Profile(colors: [], appleEmbs: (0..<12).map { _ in around(b0, 0.3) }, shape: 1.6)
+        let cal = Trainer.train([2: a, 3: b])
+        XCTAssertGreaterThan(cal[2]!.base[0], 0.2)
+        XCTAssertGreaterThanOrEqual(cal[2]!.span[0], 0.05)
+        let live = Sample(emb: around(a0, 0.3), shape: 1.1)
+        XCTAssertGreaterThan(Matcher.score(live, a, cal[2]!), Matcher.score(live, b, cal[3]!) + 0.3)
+        // a profile round-trips its new fields, and one without them still loads
+        let back = Profile.from(a.toJSON())
+        XCTAssertEqual(back.appleTorso.count, 6); XCTAssertEqual(back.shape, 1.1, accuracy: 1e-4)
+        let old = Profile.from(["c": [[Double]](), "e": [String]()])
+        XCTAssertEqual(old.shape, 0); XCTAssertTrue(old.appleLegs.isEmpty)
+    }
+
+    func testLockHoldsAndLearns() {
+        let sig = (0..<80).map { $0 < 40 ? ($0 == 3 ? Float(1) : 0) : ($0 == 50 ? 1 : 0) }
+        let prof = Profile(colors: [sig, sig])
+        let t = IdentityTracker()
+        for f in 0..<6 { t.update(bodyCenterX: 0.5, sample: Sample(color: sig), at: Int64(f) * 2000, profiles: [2: prof], present: [1, 2], me: 1) }
+        XCTAssertEqual(t.targetId, 2)
+        XCTAssertGreaterThan(t.memory[2]?.count ?? 0, 0, "very sure sightings are remembered")
+        // a weaker frame does not drop the lock straight away
+        var dim = sig; dim[3] = 0.6; dim[4] = 0.4
+        t.update(bodyCenterX: 0.5, sample: Sample(color: dim), at: 13_000, profiles: [2: prof], present: [1, 2], me: 1)
+        XCTAssertEqual(t.targetId, 2)
+    }
+
+    func testAugmentVariantsKeepSize() {
+        let img = RGBAImage(width: 40, height: 96, bytes: [UInt8](repeating: 180, count: 40 * 96 * 4))
+        for v in 0..<Augment.variants {
+            let o = Augment.variant(img, v)
+            XCTAssertEqual(o.width, 40); XCTAssertEqual(o.height, 96)
+        }
+        XCTAssertLessThan(Augment.variant(img, 2).bytes[0], 180, "dim")
+        XCTAssertEqual(Augment.variant(img, 4).bytes[(10 * 40 + 20) * 4], 24, "phone over the face")
+        XCTAssertEqual(Augment.spaced(Array(0..<30), 12).count, 12)
+        let g = Signature.lightGain(200, 150, 100)
+        XCTAssertLessThan(g.x, g.z, "warm light is pulled towards grey")
+    }
+
     func testDronesLiveInTheWorldDodgeAndAttack() {
         let g = SoloGame(seed: 42)
         let player = V3(0, 1.5, 0)

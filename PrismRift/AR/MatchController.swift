@@ -21,6 +21,9 @@ struct HUDState: Equatable {
     var scanText = ""
     var scanProgress: Float = 0
     var trackingNote = ""
+    /// 0..1 while the match-start AI training runs, nil otherwise.
+    var training: Float? = nil
+    var paused = false
 }
 
 /// Per-frame overlay data drawn by a Canvas (crosshair, markers, arrows, boxes). Not observed, read every frame.
@@ -100,6 +103,15 @@ final class MatchController: NSObject, ObservableObject, ARSessionDelegate {
     private var scanLastSample: Int64 = 0
     private var scanColors: [[Float]] = []
     private var scanEmbs: [[Float]] = []
+    private var scanTorso: [[Float]] = []
+    private var scanLegs: [[Float]] = []
+    private var scanShapes: [Float] = []
+    private var scanThumbs: [RGBAImage] = []
+    private var scanSampleCount = 0
+    // match-start training
+    private var trainingUntil: CFTimeInterval = 0
+    private var trainingRunning = false
+    private(set) var paused = false
     private var scanDone = false
 
     private var weapon: Weapon { Arsenal.all[app?.weaponIdx ?? 2] }
@@ -125,12 +137,14 @@ final class MatchController: NSObject, ObservableObject, ARSessionDelegate {
         overlay.reduceFlash = app.feel.reduceFlash
         vision.interval = kind == .scan ? 0.15 : 0.12
         vision.wantEmbedding = true
+        vision.search = kind == .multiplayer
+        vision.wantThumbs = kind == .scan
         vision.onDetection = { [weak self] d in self?.onDetection(d) }
         if kind != .scan {
             let g = GunRig(weapon: weapon)
             cameraAnchor.addChild(g.root)
             gun = g
-            if kind == .multiplayer { lastRoundSeen = app.round.round }
+            if kind == .multiplayer { lastRoundSeen = app.round.round; startTraining() }
         }
         if kind == .solo { solo.reset(); showBanner("SOLO · DRONE HUNT\nDrones are flying around the room. Look around, find them, shoot.", for: 3.2) }
         app.feel.trauma.reset()
@@ -200,6 +214,9 @@ final class MatchController: NSObject, ObservableObject, ARSessionDelegate {
         overlay.damageFlash = max(0, overlay.damageFlash - CGFloat(dt) * 2.2)
 
         if kind == .scan { publishHUD(); return }
+        if hud.training != nil && !trainingRunning && now >= trainingUntil { hud.training = nil; showBanner("AI READY · GO!", for: 1.4) }
+        // solo stops the world while paused; a room match keeps running for everyone else
+        if paused && kind == .solo { publishHUD(); return }
 
         bloom = max(0, bloom - dt * 1.8)
         if fireHeld && weapon.auto { tryShoot() }
@@ -327,7 +344,7 @@ final class MatchController: NSObject, ObservableObject, ARSessionDelegate {
         overlay.bodyBox = d.body.map(imageRectToScreen)
         if kind == .scan { onScanFrame(d); return }
         overlay.bodyOk = true
-        identity.update(bodyCenterX: d.body.map { $0.centerX / Float(d.imageW) }, color: d.signature, emb: d.embedding,
+        identity.update(bodyCenterX: d.body.map { $0.centerX / Float(d.imageW) }, sample: d.sample,
                         at: d.timestamp, profiles: app.profiles, present: Set(app.players.map { $0.id }), me: app.myId)
         if let t = target {
             overlay.targetName = t.downed ? "\(t.name) · DOWNED" : t.name
@@ -368,6 +385,14 @@ final class MatchController: NSObject, ObservableObject, ARSessionDelegate {
                 scanLastSample = d.timestamp
                 scanColors.append(d.signature ?? [Float](repeating: 0, count: Signature.size))
                 if let e = d.embedding { scanEmbs.append(e) }
+                // torso and legs prints from every second sample, so the profile stays small enough to send
+                if scanSampleCount % 2 == 0 {
+                    if let t = d.torsoEmb { scanTorso.append(t) }
+                    if let l = d.legsEmb { scanLegs.append(l) }
+                }
+                if d.shape > 0 { scanShapes.append(d.shape) }
+                if let th = d.thumb { scanThumbs.append(th) }
+                scanSampleCount += 1
                 app?.feel.uiTick()
             }
             var t = scanActive, phase = 0
@@ -380,12 +405,80 @@ final class MatchController: NSObject, ObservableObject, ARSessionDelegate {
         hud.scanText = "STEP \(min(4, scanPhaseIndex + 1)) OF 4 · \(Int(hud.scanProgress * 100))%"
         if scanActive >= total {
             scanDone = true
-            let colors = scanColors.filter { $0.contains { $0 > 0 } }
-            let profile = Profile(colors: colors.isEmpty ? scanColors : colors, embs: [], appleEmbs: scanEmbs)
-            hud.scanText = "TRAINING COMPLETE ✓  The game knows you from \(scanColors.count) views."
             overlay.guide = ""
-            app?.finishScan(profile)
+            hud.scanText = "AI TRAINING · far away, new light, phone in hand…"
+            // "what if" copies of 12 scan pictures: far, very far, dim warm, bright cool, a phone over the face
+            vision.augment(Augment.spaced(scanThumbs, 12), progress: { [weak self] f in
+                guard let self else { return }
+                self.hud.scanProgress = f
+                self.hud.scanText = "AI TRAINING \(Int(f * 100))% · far away, new light, phone in hand"
+            }, done: { [weak self] variants in
+                self?.finishScanProfile(variants)
+            })
         }
+    }
+
+    private func finishScanProfile(_ variants: [[Float]]) {
+        let colors = scanColors.filter { $0.contains { $0 > 0 } }
+        let shapes = scanShapes.sorted()
+        var profile = Profile(colors: colors.isEmpty ? scanColors : colors, embs: [], appleEmbs: scanEmbs + variants,
+                              appleTorso: scanTorso, appleLegs: scanLegs, shape: shapes.isEmpty ? 0 : shapes[shapes.count / 2])
+        // keep the sig message under 380,000 characters: drop the oldest part prints first, then whole-body prints
+        func size(_ p: Profile) -> Int { (try? JSONSerialization.data(withJSONObject: ["t": "sig", "prof": p.toJSON()]))?.count ?? 0 }
+        while size(profile) > 370_000 {
+            if profile.appleTorso.count > 4 { profile.appleTorso.removeFirst(); profile.appleLegs.removeFirst(min(1, profile.appleLegs.count)) }
+            else if profile.appleEmbs.count > 12 { profile.appleEmbs.remove(at: profile.appleEmbs.count / 2) }
+            else { break }
+        }
+        hud.scanProgress = 1
+        hud.scanText = "TRAINING COMPLETE ✓  The game knows you from \(scanColors.count) views and \(variants.count) practice looks."
+        app?.finishScan(profile)
+    }
+
+    // MARK: match-start AI training
+
+    /// Works out each player's score scale from everyone's scan. Runs at the start and again when a scan arrives mid-match.
+    func startTraining(quiet: Bool = false) {
+        guard kind == .multiplayer, let app else { return }
+        let profiles = app.profiles
+        if !quiet {
+            hud.training = 0
+            trainingUntil = CACurrentMediaTime() + 1.6
+        }
+        trainingRunning = true
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let cal = Trainer.train(profiles) { f in
+                Task { @MainActor [weak self] in if self?.hud.training != nil { self?.hud.training = f } }
+            }
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.identity.calib = cal
+                self.trainingRunning = false
+                if !quiet { self.hud.training = 1 }
+            }
+        }
+    }
+
+    /// A player's scan arrived or changed during the match.
+    func profilesChanged() { if kind == .multiplayer && hud.training == nil { startTraining(quiet: true) } }
+
+    // MARK: pause
+
+    func setPaused(_ p: Bool) {
+        paused = p
+        hud.paused = p
+        if p { fireHeld = false; reviveHeldSince = 0 }
+        app?.feel.uiTick()
+    }
+
+    func restartSolo() {
+        guard kind == .solo, let app else { return }
+        solo.reset(); pickups.reset(); world.clearDrones()
+        for w in Arsenal.all { mags[w.id] = w.magSize; reserves[w.id] = w.reserveStart }
+        app.setSoloHP(Rules.maxHP)
+        soloOverAt = 0
+        setPaused(false)
+        showBanner("SOLO · DRONE HUNT\nNew run. Find the drones and shoot them down.", for: 2.4)
     }
 
     private var scanPhaseIndex: Int {
@@ -404,6 +497,7 @@ final class MatchController: NSObject, ObservableObject, ARSessionDelegate {
     func toggleAim() {
         guard CACurrentMediaTime() >= reloadingUntil else { return }
         aiming.toggle()
+        identity.zoomChangedAt = nowMs()   // the picture jumps with the zoom: that is not a new person
         gun?.aiming = aiming
         hud.aiming = aiming
         app?.feel.uiTick()
@@ -423,7 +517,7 @@ final class MatchController: NSObject, ObservableObject, ARSessionDelegate {
     private func tryShoot() {
         guard let app, let g = gun else { return }
         let now = CACurrentMediaTime()
-        guard myAlive, now >= reloadingUntil, now >= nextShotAt else { return }
+        guard myAlive, !paused, hud.training == nil, now >= reloadingUntil, now >= nextShotAt else { return }
         if kind == .multiplayer && (app.phase != "match" || (app.mode == "teams" && app.round.intermissionMs > 0)) { return }
         let w = weapon
         if !w.auto && triggerUsed { return }
@@ -472,7 +566,9 @@ final class MatchController: NSObject, ObservableObject, ARSessionDelegate {
             for _ in 0..<w.pellets {
                 let a = Float.random(in: 0..<(2 * .pi)), r = Float.random(in: 0...1).squareRoot() * spread
                 let px = cx + cos(a) * r * ih, py = cy + sin(a) * r * ih
-                let inBody = body.map { $0.inset(-$0.width * 0.12, -$0.height * 0.04).contains(px, py) } ?? false
+                // far players are tiny: every body gets at least 1.2% of the picture as padding
+                let iw = Float(d?.imageW ?? 640)
+                let inBody = body.map { $0.inset(-max($0.width * 0.12, iw * 0.012), -max($0.height * 0.04, ih * 0.012)).contains(px, py) } ?? false
                 let hit = inBody && t != nil && (t!.alive || t!.downed) && !teammate
                 if hit { hits += 1 }
                 let dir = aimDir(a, r, tanHalf, flipY: true)

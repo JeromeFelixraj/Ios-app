@@ -360,7 +360,7 @@ final class AppModel: ObservableObject {
             leaveRoom(silent: true)
         case "state": onState(m)
         case "sig":
-            if let p = m.obj("prof") { profiles[m.int("id")] = Profile.from(p) }
+            if let p = m.obj("prof") { profiles[m.int("id")] = Profile.from(p); match?.profilesChanged() }
         case "revived": match?.onRevived(by: m.int("by"), target: m.int("target"))
         case "hit": match?.onHit(by: m.int("by"), target: m.int("target"), hp: m.int("hp"), kill: m.bool("kill"), dmg: m.int("dmg", Rules.shotDamage))
         case "start": if screen != .match { enterMatch() }

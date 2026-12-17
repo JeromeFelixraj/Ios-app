@@ -38,7 +38,6 @@ struct HoldButton: View {
 struct MatchView: View {
     @EnvironmentObject var app: AppModel
     @ObservedObject var match: MatchController
-    @State private var confirmQuit = false
 
     var body: some View {
         let h = match.hud
@@ -59,7 +58,7 @@ struct MatchView: View {
                     Text(h.feed).font(Theme.label(15, .black)).foregroundStyle(.white).shadow(color: .black, radius: 4)
                     Spacer()
                     AmmoPanel(h: h)
-                    Button { confirmQuit = true } label: {
+                    Button { match.setPaused(true) } label: {
                         Image(systemName: "pause.fill").font(.system(size: 16, weight: .black)).foregroundStyle(.white)
                             .frame(width: 44, height: 44).background(Circle().fill(Color.black.opacity(0.35)))
                     }
@@ -96,19 +95,11 @@ struct MatchView: View {
                 }
                 .allowsHitTesting(false)
             }
-            if confirmQuit {
-                ZStack {
-                    Color.black.opacity(0.6).ignoresSafeArea()
-                    VStack(spacing: 14) {
-                        Text("PAUSED").font(Theme.display(30)).foregroundStyle(.white)
-                        Text(match.kind == .solo ? "The drones keep flying while this is open." : "The match keeps going for everyone else.")
-                            .font(Theme.body(13)).foregroundStyle(Theme.text2)
-                        HStack(spacing: 14) {
-                            GhostButton(title: match.kind == .solo ? "QUIT" : "LEAVE ROOM", height: 50) { confirmQuit = false; app.quitMatch() }.frame(width: 180)
-                            SlantButton(title: "RESUME", height: 54, font: Theme.display(20)) { confirmQuit = false }.frame(width: 220)
-                        }
-                    }
-                }
+            if let t = h.training {
+                TrainingScreen(progress: t, players: max(0, app.players.count - 1))
+            }
+            if h.paused {
+                PauseMenu(match: match)
             }
         }
         .animation(.easeOut(duration: 0.18), value: h.banner)
@@ -322,6 +313,74 @@ struct ScanView: View {
                 .background(RoundedRectangle(cornerRadius: 16).fill(Color.black.opacity(0.55)))
             }
             .padding(12)
+        }
+    }
+}
+
+
+/// Match-start loading screen while each phone learns how to tell the players apart. Firing is blocked meanwhile.
+struct TrainingScreen: View {
+    let progress: Float
+    let players: Int
+    var body: some View {
+        ZStack {
+            Color(hex: 0x050B1C).opacity(0.88).ignoresSafeArea()
+            VStack(spacing: 14) {
+                Image(systemName: "brain.head.profile").font(.system(size: 40, weight: .bold)).foregroundStyle(Theme.accent)
+                Text("AI TRAINING").font(Theme.display(32)).foregroundStyle(.white)
+                Text(players == 1 ? "Learning to recognise your opponent: far away, in new light, with a phone in hand."
+                                  : "Learning to tell \(players) players apart: far away, in new light, with a phone in hand.")
+                    .font(Theme.body(14)).foregroundStyle(Theme.text2).multilineTextAlignment(.center).frame(maxWidth: 440)
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.white.opacity(0.12))
+                    Capsule().fill(LinearGradient(colors: [Theme.accent, Color(hex: 0x2E9BFF)], startPoint: .leading, endPoint: .trailing))
+                        .frame(width: 320 * CGFloat(max(0.04, min(1, progress))))
+                }
+                .frame(width: 320, height: 10)
+                .animation(.easeOut(duration: 0.25), value: progress)
+                Text("\(Int(progress * 100))%").font(Theme.label(13, .black)).foregroundStyle(.white)
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("AI training, \(Int(progress * 100)) percent")
+    }
+}
+
+/// Pause: resume, shake and vibration strength, leave. Solo freezes the game and can restart the run.
+struct PauseMenu: View {
+    @EnvironmentObject var app: AppModel
+    @ObservedObject var match: MatchController
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.65).ignoresSafeArea()
+            VStack(alignment: .leading, spacing: 12) {
+                Text("PAUSED").font(Theme.display(28)).foregroundStyle(.white)
+                Text(match.kind == .solo ? "The drones are frozen until you resume." : "The match keeps running for everyone else while this is open.")
+                    .font(Theme.body(13)).foregroundStyle(Theme.text2)
+                Text("SHAKE AND VIBRATION").font(Theme.label(11, .heavy)).foregroundStyle(Theme.text2)
+                HStack(spacing: 8) {
+                    ForEach(0..<3) { i in
+                        Button { app.feelPreset = i; app.feel.uiTick() } label: {
+                            Text(Feel.presetNames[i]).font(Theme.label(10, .heavy)).multilineTextAlignment(.center)
+                                .foregroundStyle(app.feelPreset == i ? .black : .white)
+                                .padding(8).frame(maxWidth: .infinity, minHeight: 48)
+                                .background(RoundedRectangle(cornerRadius: 10).fill(app.feelPreset == i ? Theme.accent : Color.white.opacity(0.1)))
+                        }
+                        .accessibilityAddTraits(app.feelPreset == i ? .isSelected : [])
+                    }
+                }
+                HStack(spacing: 12) {
+                    GhostButton(title: match.kind == .solo ? "QUIT" : "LEAVE MATCH", height: 48) { match.setPaused(false); app.quitMatch() }
+                    if match.kind == .solo {
+                        GhostButton(title: "RESTART", height: 48) { match.restartSolo() }
+                    }
+                    SlantButton(title: "RESUME", height: 52, font: Theme.display(20)) { match.setPaused(false) }
+                }
+            }
+            .padding(22)
+            .frame(width: 520)
+            .background(RoundedRectangle(cornerRadius: 18).fill(Theme.navy))
+            .overlay(RoundedRectangle(cornerRadius: 18).stroke(Color.white.opacity(0.18)))
         }
     }
 }
