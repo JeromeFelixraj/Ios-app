@@ -1,0 +1,42 @@
+# Cloud build on Codemagic (macOS machines with Xcode), for building without a Mac.
+# 1. Push this folder to a GitHub repo and add it in codemagic.io.
+# 2. In Codemagic > Team > Integrations, connect App Store Connect with an API key, and name it below.
+# 3. Run "ios-check" first (no signing, just proves it compiles), then "ios-testflight".
+workflows:
+  ios-check:
+    name: Compile check (unsigned)
+    instance_type: mac_mini_m2
+    environment:
+      xcode: latest
+    scripts:
+      - name: Core tests
+        script: swift test
+      - name: Build for iPhone, no signing
+        script: |
+          xcodebuild -project PrismRift.xcodeproj -scheme PrismRift -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build | xcpretty || exit ${PIPESTATUS[0]}
+
+  ios-testflight:
+    name: Signed build to TestFlight
+    instance_type: mac_mini_m2
+    integrations:
+      app_store_connect: PrismRift ASC key   # the name you gave the integration
+    environment:
+      xcode: latest
+      ios_signing:
+        distribution_type: app_store
+        bundle_identifier: co.peacehaven.prismrift
+    scripts:
+      - name: Use signing profiles
+        script: xcode-project use-profiles
+      - name: Build number
+        script: agvtool new-version -all $(($BUILD_NUMBER + 1))
+      - name: Build IPA
+        script: xcode-project build-ipa --project PrismRift.xcodeproj --scheme PrismRift
+    artifacts:
+      - build/ios/ipa/*.ipa
+    publishing:
+      app_store_connect:
+        auth: integration
+        submit_to_testflight: true

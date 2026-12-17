@@ -1,0 +1,31 @@
+# Builds an unsigned .ipa on GitHub's macOS runners on every push.
+# Sign and install it with Sideloadly (free Apple ID) over a USB cable.
+name: iOS build
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select newest Xcode
+        run: sudo xcode-select -s "$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)" && xcodebuild -version
+      - name: Core tests
+        run: swift test
+      - name: Build app (unsigned)
+        run: |
+          set -o pipefail
+          xcodebuild -project PrismRift.xcodeproj -scheme PrismRift -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build 2>&1 | tee build.log | grep -E "error:|warning: unre|BUILD" || true
+          test -d build/Build/Products/Release-iphoneos/PrismRift.app
+      - name: Package IPA
+        run: |
+          mkdir Payload && cp -R build/Build/Products/Release-iphoneos/PrismRift.app Payload/
+          zip -qry PrismRift-unsigned.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PrismRift-unsigned-ipa
+          path: PrismRift-unsigned.ipa
+      - name: Errors
+        if: failure()
+        run: grep -E "error:" build.log | head -80 || true
