@@ -55,6 +55,8 @@ final class AppModel: ObservableObject {
     @Published var reconnecting = false
     /// Online server as "host" or "host:port". Empty until the server is set up.
     @Published var onlineServer: String { didSet { UserDefaults.standard.set(onlineServer, forKey: "onlineServer") } }
+    /// The game's own Cloudflare server for large-area rooms. Can be changed in Settings.
+    static let defaultServer = "https://prism-rift-rooms.gamear.workers.dev"
     private var token = ""
     private var linkHost = ""
     /// Online server address without the room path, for rejoining.
@@ -78,7 +80,7 @@ final class AppModel: ObservableObject {
         feelPreset = d.integer(forKey: "feel")
         selectedMode = GameMode(rawValue: d.string(forKey: "mode") ?? "") ?? .solo
         bestWave = d.integer(forKey: "bestWave")
-        onlineServer = d.string(forKey: "onlineServer") ?? ""
+        onlineServer = d.string(forKey: "onlineServer") ?? AppModel.defaultServer
         feel.preset = feelPreset
     }
 
@@ -152,8 +154,8 @@ final class AppModel: ObservableObject {
 
     /// "host" or "host:port" from settings.
     func parsedServer() -> (String, UInt16)? {
-        let raw = onlineServer.trimmingCharacters(in: .whitespaces)
-        if raw.isEmpty { return nil }
+        var raw = onlineServer.trimmingCharacters(in: .whitespaces)
+        if raw.isEmpty { raw = Self.defaultServer }
         // online server on a WebSocket, e.g. wss://prismrift.example.workers.dev (https maps to wss)
         var base = raw
         while base.hasSuffix("/") { base.removeLast() }
