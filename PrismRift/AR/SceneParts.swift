@@ -20,6 +20,7 @@ final class GunRig {
     private var drawT: Float = 0
     private var recoilZ: Float = 0, recoilP: Float = 0, recoilYaw: Float = 0
     private var swayX: Float = 0, swayY: Float = 0
+    private var leanS: Float = 0
     private var time: Float = 0
     private var flashT: Float = 0
     private var reloadStart: CFTimeInterval = 0
@@ -63,24 +64,31 @@ final class GunRig {
     /// Muzzle tip in world space, for the start of the tracer.
     func muzzleWorld() -> V3 { model.convert(position: weapon.muzzle, to: nil) }
 
-    func update(dt: Float, yawRate: Float, pitchRate: Float, shake: (Float, Float, Float)) {
+    /// `tilt` is how far the phone is rolled, in radians: positive when tilted to the right (clockwise).
+    func update(dt: Float, yawRate: Float, pitchRate: Float, tilt: Float, shake: (Float, Float, Float)) {
         time += dt
         adsT += ((aiming && !reloading ? 1 : 0) - adsT) * (1 - exp(-dt * 11))
         drawT = min(1, drawT + dt / 0.35)
         recoilZ *= exp(-dt * 13); recoilP *= exp(-dt * 9); recoilYaw *= exp(-dt * 9)
         let k: Float = adsT > 0.5 ? 0.35 : 1
-        swayX += (max(-0.03, min(0.03, yawRate * 0.010 * k)) - swayX) * (1 - exp(-dt * 6))
+        // the gun trails behind your turns, like it has weight
+        swayX += (max(-0.03, min(0.03, -yawRate * 0.010 * k)) - swayX) * (1 - exp(-dt * 6))
         swayY += (max(-0.03, min(0.03, -pitchRate * 0.010 * k)) - swayY) * (1 - exp(-dt * 6))
+        // tilt the phone right and you lean and peek right: the gun slides and rolls toward that side
+        let leanTarget: Float = max(-0.6, min(0.6, tilt)) * (1 - adsT * 0.7)
+        leanS += (leanTarget - leanS) * (1 - exp(-dt * 8))
         let rp = reloadPose()
         let e = adsT * adsT * (3 - 2 * adsT)
         let bob = sin(time * 1.7) * 0.0016 * (1 - e * 0.8)
         let draw = 1 - drawT
         let w = weapon
-        let x = lerp(w.hip.x, w.ads.x, e) + swayX + rp.0 + shake.0 * 0.006
+        let leanX: Float = leanS * 0.045
+        let x = lerp(w.hip.x, w.ads.x, e) + swayX + leanX + rp.0 + shake.0 * 0.006
         let y = lerp(w.hip.y, w.ads.y, e) + swayY + bob - draw * draw * 0.28 + rp.1 + shake.1 * 0.006
         let z = lerp(w.hip.z, w.ads.z, e) + recoilZ + rp.2
         root.position = V3(x, y, z)
-        let roll = simd_quatf(angle: deg(rp.3 + shake.2 * 2.5), axis: [0, 0, 1])
+        let leanDeg: Float = -leanS * 30
+        let roll = simd_quatf(angle: deg(rp.3 + leanDeg + shake.2 * 2.5), axis: [0, 0, 1])
         let pitch = simd_quatf(angle: deg(recoilP + rp.4 + draw * 30), axis: [1, 0, 0])
         let yaw = simd_quatf(angle: deg(recoilYaw - swayX * 20), axis: [0, 1, 0])
         root.orientation = roll * pitch * yaw

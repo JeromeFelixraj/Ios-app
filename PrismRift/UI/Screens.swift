@@ -77,7 +77,7 @@ struct ArmoryView: View {
                         StatBar(label: "FIRE RATE", value: w.statRate)
                         StatBar(label: "ACCURACY", value: w.statRange)
                         StatBar(label: "MAGAZINE", value: w.statMag)
-                        Text("\(w.damage)\(w.pellets > 1 ? " × \(w.pellets)" : "") dmg · \(w.rpm) rpm · \(w.magSize) rounds · \(String(format: "%.1f", Double(w.reloadMs) / 1000)) s reload\(w.scope ? " · scope" : "")")
+                        Text("\(w.damage)\(w.pellets > 1 ? " × \(w.pellets)" : "") dmg · \(w.rpm) rpm · \(w.magSize) rounds · \(String(format: "%.1f", Double(w.reloadMs) / 1000)) s reload\(w.scope ? " · \(w.zoomLabel) scope" : " · iron sights")")
                             .font(Theme.body(11)).foregroundStyle(Theme.text2)
                         Spacer()
                         SlantButton(title: selected == app.weaponIdx ? "EQUIPPED" : "EQUIP", height: 52, font: Theme.display(20),

@@ -16,6 +16,7 @@ struct HUDState: Equatable {
     var banner = ""
     var dead = ""
     var aiming = false
+    var zoomLabel = ""
     var reviveLabel = "REVIVE"
     var scanText = ""
     var scanProgress: Float = 0
@@ -32,7 +33,12 @@ final class OverlayState {
     var damageFlash: CGFloat = 0
     var lowHp = false
     var reduceFlash = false
-    var scope: CGFloat = 0
+    var scope: CGFloat = 0          // 0..1: how far the full-screen scope has come up
+    var ironSights: CGFloat = 0     // 0..1: pistol / shotgun sights raised
+    var zoomLabel = ""
+    var sniperReticle = false
+    var scopeKick: CGFloat = 0      // recoil kick inside the scope, in points
+    var scopeSway = CGPoint.zero
     var arrows: [Arrow] = []
     var markers: [Marker] = []
     var bodyBox: CGRect? = nil
@@ -109,6 +115,8 @@ final class MatchController: NSObject, ObservableObject, ARSessionDelegate {
         cfg.worldAlignment = .gravity
         cfg.environmentTexturing = .automatic   // real reflections of the room on the guns
         cfg.isAutoFocusEnabled = true
+        // the 4K camera mode keeps the picture sharp when a scope zooms in
+        if let fmt = ARWorldTrackingConfiguration.recommendedVideoFormatFor4KResolution { cfg.videoFormat = fmt }
         arView.session.run(cfg, options: [.resetTracking, .removeExistingAnchors])
         arView.scene.addAnchor(cameraAnchor)
         arView.scene.addAnchor(world.root)
@@ -195,7 +203,9 @@ final class MatchController: NSObject, ObservableObject, ARSessionDelegate {
             let pitchRate = dot3(camFwd - prevFwd, camUp) / max(dt, 1e-3)
             prevFwd = camFwd
             g.hidden = !(myAlive)
-            g.update(dt: dt, yawRate: yawRate, pitchRate: pitchRate, shake: shake)
+            // phone roll against the horizon: positive when tilted to the right
+            let tilt: Float = -asin(max(-1, min(1, camRight.y)))
+            g.update(dt: dt, yawRate: yawRate, pitchRate: pitchRate, tilt: tilt, shake: shake)
         }
         world.update(dt: dt)
 
@@ -241,9 +251,22 @@ final class MatchController: NSObject, ObservableObject, ARSessionDelegate {
             } else { hud.reviveLabel = "AIM AT\nMATE" }
         }
 
-        let sc: CGFloat = aiming && weapon.scope ? 1 : 0
-        overlay.scope += (sc - overlay.scope) * (1 - CGFloat(exp(-dt * 10)))
-        arView.transform = CGAffineTransform(scaleX: 1 + overlay.scope * 2.2, y: 1 + overlay.scope * 2.2)
+        // scoping: optics fill the screen, pistol and shotgun raise their iron sights; both zoom the picture
+        let w0 = weapon
+        let ease = CGFloat(1 - exp(-dt * 12))
+        let sc: CGFloat = aiming && w0.scope ? 1 : 0
+        let iron: CGFloat = aiming && !w0.scope ? 1 : 0
+        overlay.scope += (sc - overlay.scope) * ease
+        overlay.ironSights += (iron - overlay.ironSights) * ease
+        overlay.zoomLabel = w0.zoomLabel
+        overlay.sniperReticle = w0.zoom >= 8
+        overlay.scopeKick *= CGFloat(exp(-dt * 10))
+        let zoomAmt = max(overlay.scope, overlay.ironSights)
+        let z = 1 + CGFloat(w0.zoom - 1) * zoomAmt
+        // a gentle breathing drift while scoped
+        let tt = CACurrentMediaTime()
+        overlay.scopeSway = CGPoint(x: sin(tt * 0.9) * 3 * overlay.scope, y: sin(tt * 1.3) * 2 * overlay.scope)
+        arView.transform = CGAffineTransform(translationX: overlay.scopeSway.x, y: overlay.scopeKick + overlay.scopeSway.y).scaledBy(x: z, y: z)
         gun?.root.isEnabled = myAlive && overlay.scope < 0.5
         let w = weapon
         let ads: Float = aiming ? 1 : 0
@@ -282,6 +305,7 @@ final class MatchController: NSObject, ObservableObject, ARSessionDelegate {
                 if sp == nil { overlay.arrows.append(.init(angle: a, color: .red, danger: true)) }
             }
         }
+        guard overlay.scope < 0.3 else { return }
         for it in pickups.items {
             let (sp, _) = place(it.pos)
             if let sp { overlay.markers.append(.init(point: sp, label: it.kind == .ammo ? "AMMO" : "HEALTH", color: it.kind == .ammo ? .yellow : .green, progress: CGFloat(it.aimed / 0.6))) }
@@ -406,6 +430,7 @@ final class MatchController: NSObject, ObservableObject, ARSessionDelegate {
         app.sfx.gun(w.sound)
         app.feel.shot(w.sound)
         g.fire()
+        if aiming && w.scope { overlay.scopeKick -= CGFloat(w.recoilPitch) * 3 }
         let muzzle = g.muzzleWorld()
         let ads: Float = aiming ? 1 : 0
         let spread = (w.spreadHip + (w.spreadAds - w.spreadHip) * ads) * (1 + bloom)
@@ -556,6 +581,7 @@ final class MatchController: NSObject, ObservableObject, ARSessionDelegate {
         h.reloading = now < reloadingUntil
         h.weaponName = w.name; h.weaponType = w.type
         h.aiming = aiming
+        h.zoomLabel = w.zoomLabel
         let secs = app.timeLeft / 1000
         let clock = String(format: "%d:%02d", secs / 60, secs % 60)
         switch kind {

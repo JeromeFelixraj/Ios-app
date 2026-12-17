@@ -68,7 +68,7 @@ struct MatchView: View {
                 Spacer()
                 HStack(alignment: .bottom) {
                     VStack(spacing: 14) {
-                        HoldButton(title: "AIM", color: Color(hex: 0x2E9BFF), size: 96, active: h.aiming) { match.toggleAim() }
+                        HoldButton(title: h.aiming ? "UNSCOPE" : "SCOPE\n\(h.zoomLabel)", color: Color(hex: 0x2E9BFF), size: 96, active: h.aiming) { match.toggleAim() }
                         if app.mode == "teams" && match.kind == .multiplayer {
                             HoldButton(title: h.reviveLabel, color: Color(hex: 0x7CFF4F), size: 74, down: { match.reviveDown() }, up: { match.reviveUp() })
                         }
@@ -179,28 +179,58 @@ struct OverlayCanvas: View {
             if !s.guide.isEmpty { ctx.draw(Text(s.guide).font(Theme.label(18, .black)).foregroundColor(.white), at: CGPoint(x: c.x, y: 40)) }
             return
         }
-        // scope
+        // full-screen scope: everything outside the lens is the scope tube
         if s.scope > 0.02 {
-            let r = min(size.width, size.height) * 0.46
-            var outside = Path(CGRect(origin: .zero, size: size))
-            outside.addEllipse(in: CGRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2))
-            ctx.fill(outside, with: .color(.black.opacity(Double(s.scope))), style: FillStyle(eoFill: true))
-            var l = Path()
-            l.move(to: CGPoint(x: c.x - r, y: c.y)); l.addLine(to: CGPoint(x: c.x + r, y: c.y))
-            l.move(to: CGPoint(x: c.x, y: c.y - r)); l.addLine(to: CGPoint(x: c.x, y: c.y + r))
-            ctx.stroke(l, with: .color(.black.opacity(Double(s.scope))), lineWidth: 1.5)
+            let k = s.scope
+            let r = min(size.width, size.height) * (0.30 + 0.17 * k)
+            let cc = CGPoint(x: c.x + s.scopeSway.x * 0.4, y: c.y + s.scopeSway.y * 0.4)
+            var outside = Path(CGRect(origin: .zero, size: size).insetBy(dx: -40, dy: -40))
+            outside.addEllipse(in: CGRect(x: cc.x - r, y: cc.y - r, width: r * 2, height: r * 2))
+            ctx.fill(outside, with: .color(.black.opacity(Double(k))), style: FillStyle(eoFill: true))
+            // lens edge shading and rim
+            let lens = Path(ellipseIn: CGRect(x: cc.x - r, y: cc.y - r, width: r * 2, height: r * 2))
+            ctx.fill(lens, with: .radialGradient(Gradient(colors: [.clear, .clear, .black.opacity(0.55 * Double(k))]),
+                                                 center: cc, startRadius: 0, endRadius: r))
+            ctx.stroke(lens, with: .color(Color(white: 0.12).opacity(Double(k))), lineWidth: 6)
+            if s.sniperReticle {
+                // fine cross with thick outer posts and range ticks
+                var fine = Path()
+                fine.move(to: CGPoint(x: cc.x - r * 0.55, y: cc.y)); fine.addLine(to: CGPoint(x: cc.x + r * 0.55, y: cc.y))
+                fine.move(to: CGPoint(x: cc.x, y: cc.y - r * 0.55)); fine.addLine(to: CGPoint(x: cc.x, y: cc.y + r * 0.55))
+                ctx.stroke(fine, with: .color(.black.opacity(Double(k))), lineWidth: 1.2)
+                var posts = Path()
+                posts.move(to: CGPoint(x: cc.x - r, y: cc.y)); posts.addLine(to: CGPoint(x: cc.x - r * 0.55, y: cc.y))
+                posts.move(to: CGPoint(x: cc.x + r * 0.55, y: cc.y)); posts.addLine(to: CGPoint(x: cc.x + r, y: cc.y))
+                posts.move(to: CGPoint(x: cc.x, y: cc.y + r * 0.55)); posts.addLine(to: CGPoint(x: cc.x, y: cc.y + r))
+                ctx.stroke(posts, with: .color(.black.opacity(Double(k))), lineWidth: 5)
+                for i in 1...4 {
+                    let d = r * 0.11 * CGFloat(i)
+                    var t = Path()
+                    t.move(to: CGPoint(x: cc.x - 5, y: cc.y + d)); t.addLine(to: CGPoint(x: cc.x + 5, y: cc.y + d))
+                    t.move(to: CGPoint(x: cc.x + d, y: cc.y - 5)); t.addLine(to: CGPoint(x: cc.x + d, y: cc.y + 5))
+                    t.move(to: CGPoint(x: cc.x - d, y: cc.y - 5)); t.addLine(to: CGPoint(x: cc.x - d, y: cc.y + 5))
+                    ctx.stroke(t, with: .color(.black.opacity(Double(k))), lineWidth: 1.2)
+                }
+                ctx.fill(Path(ellipseIn: CGRect(x: cc.x - 2, y: cc.y - 2, width: 4, height: 4)), with: .color(.red.opacity(Double(k))))
+            } else {
+                // combat optic: lit chevron and dot
+                var chev = Path()
+                chev.move(to: CGPoint(x: cc.x - 9, y: cc.y + 9)); chev.addLine(to: CGPoint(x: cc.x, y: cc.y)); chev.addLine(to: CGPoint(x: cc.x + 9, y: cc.y + 9))
+                ctx.stroke(chev, with: .color(Color(red: 1, green: 0.15, blue: 0.1).opacity(Double(k))), style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
+                ctx.fill(Path(ellipseIn: CGRect(x: cc.x - 2, y: cc.y - 2, width: 4, height: 4)), with: .color(Color(red: 1, green: 0.15, blue: 0.1).opacity(Double(k))))
+                var ring = Path()
+                ring.addEllipse(in: CGRect(x: cc.x - r * 0.42, y: cc.y - r * 0.42, width: r * 0.84, height: r * 0.84))
+                ctx.stroke(ring, with: .color(Color(red: 1, green: 0.15, blue: 0.1).opacity(0.5 * Double(k))), lineWidth: 1.2)
+            }
+            ctx.draw(Text(s.zoomLabel).font(Theme.label(14, .black)).foregroundColor(.white.opacity(0.85 * Double(k))),
+                     at: CGPoint(x: cc.x + r * 0.72, y: cc.y + r * 0.72))
         }
-        // crosshair: four ticks that open with the spread
-        let gap: CGFloat = 6 + s.spread * size.height * 0.9
-        var p = Path()
-        let ticks: [(CGFloat, CGFloat)] = [(1, 0), (-1, 0), (0, 1), (0, -1)]
-        for (dx, dy) in ticks {
-            p.move(to: CGPoint(x: c.x + dx * gap, y: c.y + dy * gap))
-            p.addLine(to: CGPoint(x: c.x + dx * (gap + 10), y: c.y + dy * (gap + 10)))
+        // crosshair: a single dot (hidden when looking through a scope or iron sights)
+        let dotAlpha = Double(max(0, 1 - max(s.scope, s.ironSights) * 2))
+        if dotAlpha > 0 {
+            ctx.fill(Path(ellipseIn: CGRect(x: c.x - 3.5, y: c.y - 3.5, width: 7, height: 7)), with: .color(.black.opacity(0.45 * dotAlpha)))
+            ctx.fill(Path(ellipseIn: CGRect(x: c.x - 2.2, y: c.y - 2.2, width: 4.4, height: 4.4)), with: .color(.white.opacity(dotAlpha)))
         }
-        ctx.stroke(p, with: .color(.black.opacity(0.5)), lineWidth: 4)
-        ctx.stroke(p, with: .color(.white), lineWidth: 2)
-        ctx.fill(Path(ellipseIn: CGRect(x: c.x - 1.5, y: c.y - 1.5, width: 3, height: 3)), with: .color(.white))
         // hit marker
         if s.hitMarker > 0 {
             let k = s.hitMarker, a: CGFloat = 8 + (1 - k) * 6
