@@ -178,6 +178,16 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(d.boundsMax.x - d.boundsMin.x, 0.9, accuracy: 0.05)
     }
 
+    func testLoadsTexturedHands() throws {
+        let url = Bundle.module.url(forResource: "Fixtures/hands_pistol", withExtension: "glb")!
+        let m = try GLBModel.parse(Data(contentsOf: url))
+        XCTAssertEqual(m.parts.count, 1)
+        let p = m.parts[0]
+        XCTAssertEqual(p.uvs.count, p.positions.count)
+        XCTAssertEqual(p.baseColorImage?.prefix(2), Data([0xFF, 0xD8]), "embedded JPEG")
+        XCTAssertLessThan(m.boundsMax.z, 0.2, "hand sits on the grip, not behind the camera")
+    }
+
     func testSoundsSynthesise() {
         let s = SfxSynth.all()
         for k in SoundKind.allCases { XCTAssertNotNil(s[k.rawValue], k.rawValue) }

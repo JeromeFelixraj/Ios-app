@@ -9,8 +9,12 @@ private func deg(_ d: Float) -> Float { d * .pi / 180 }
 /// points straight ahead (no cant), so bullets leave the barrel along the line to the crosshair.
 @MainActor
 final class GunRig {
+    /// Attached to the camera. Its z scale makes the gun look like a 60 degree FOV viewmodel on a narrow phone camera.
     let root = Entity()
+    /// The gun's own pose (hip, aim, recoil, lean) inside `root`.
+    private let pose = Entity()
     private var model = ModelEntity()
+    private var hands: ModelEntity?
     private let flash: ModelEntity
     private let flashLight = PointLight()
     private(set) var weapon: Weapon
@@ -33,6 +37,7 @@ final class GunRig {
         flashLight.light.color = UIColor(red: 1, green: 0.75, blue: 0.4, alpha: 1)
         flashLight.light.attenuationRadius = 3
         flashLight.light.intensity = 0
+        root.addChild(pose)
         setWeapon(weapon)
     }
 
@@ -40,7 +45,15 @@ final class GunRig {
         weapon = w
         model.removeFromParent()
         model = ModelLibrary.shared.entity(w.model)
-        root.addChild(model)
+        pose.addChild(model)
+        // gloved hands are modelled in the gun's own space, so they ride along with every gun motion
+        if ModelLibrary.shared.has(w.handsModel) {
+            let h = ModelLibrary.shared.entity(w.handsModel)
+            model.addChild(h)
+            hands = h
+        } else {
+            hands = nil
+        }
         flash.removeFromParent(); flashLight.removeFromParent()
         flash.position = w.muzzle + V3(0, 0, -0.02)
         flashLight.position = w.muzzle
@@ -49,6 +62,15 @@ final class GunRig {
         drawT = 0
         reloadDur = 0
     }
+
+    /// Camera vertical field of view in radians; sets how much the gun is stretched in depth so it is drawn
+    /// as if seen through a 60 degree lens.
+    func setCameraFov(_ fov: Float) {
+        guard fov > 0.1, fov < 3 else { return }
+        let k = tan(Float.pi / 6) / tan(fov / 2)
+        viewStretch = max(1, min(2.6, k))
+    }
+    private var viewStretch: Float = 1
 
     func beginReload(seconds: Float) { reloadStart = CACurrentMediaTime(); reloadDur = seconds }
     func endReload() { reloadDur = 0 }
@@ -86,12 +108,14 @@ final class GunRig {
         let x = lerp(w.hip.x, w.ads.x, e) + swayX + leanX + rp.0 + shake.0 * 0.006
         let y = lerp(w.hip.y, w.ads.y, e) + swayY + bob - draw * draw * 0.28 + rp.1 + shake.1 * 0.006
         let z = lerp(w.hip.z, w.ads.z, e) + recoilZ + rp.2
-        root.position = V3(x, y, z)
+        pose.position = V3(x, y, z)
+        // aiming down the sights goes back to the true camera lens, so the sights line up with the picture
+        root.scale = V3(1, 1, 1 + (viewStretch - 1) * (1 - e))
         let leanDeg: Float = -leanS * 30
         let roll = simd_quatf(angle: deg(rp.3 + leanDeg + shake.2 * 2.5), axis: [0, 0, 1])
-        let pitch = simd_quatf(angle: deg(recoilP + rp.4 + draw * 30), axis: [1, 0, 0])
+        let pitch = simd_quatf(angle: deg(recoilP + rp.4 + draw * 30 + w.hipPitch * (1 - e)), axis: [1, 0, 0])
         let yaw = simd_quatf(angle: deg(recoilYaw - swayX * 20), axis: [0, 1, 0])
-        root.orientation = roll * pitch * yaw
+        pose.orientation = roll * pitch * yaw
 
         flashT -= dt
         flash.isEnabled = flashT > 0

@@ -68,3 +68,10 @@ PrismRift/Resources      GLB models, app icon, privacy manifest
 Support/Info.plist       camera and local-network permission texts, landscape, ARKit required
 Tests/PrismCoreTests     `swift test`
 ```
+
+## Credits
+
+The gloved arms (Resources/Models/hands_*.glb) are based on "FPS AK-74m animations"
+(https://sketchfab.com/3d-models/fps-ak-74m-animations-94be8385c402474cacd39bc096c6ca14)
+by Cransh (https://sketchfab.com/ccransh), licensed under CC-BY-4.0
+(http://creativecommons.org/licenses/by/4.0/). They were re-posed and cut to fit each gun.

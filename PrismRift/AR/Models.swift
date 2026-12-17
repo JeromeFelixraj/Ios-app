@@ -29,11 +29,20 @@ final class ModelLibrary {
             var d = MeshDescriptor(name: "\(name)-\(i)")
             d.positions = MeshBuffers.Positions(p.positions)
             d.normals = MeshBuffers.Normals(p.normals)
+            if p.uvs.count == p.positions.count {
+                // glTF puts v = 0 at the top of the image; RealityKit puts it at the bottom.
+                d.textureCoordinates = MeshBuffers.TextureCoordinates(p.uvs.map { SIMD2($0.x, 1 - $0.y) })
+            }
             d.primitives = .triangles(p.indices)
             d.materials = .allFaces(UInt32(i))
             descriptors.append(d)
             var m = PhysicallyBasedMaterial()
             m.baseColor = .init(tint: UIColor(red: CGFloat(p.color.x), green: CGFloat(p.color.y), blue: CGFloat(p.color.z), alpha: 1))
+            if let bytes = p.baseColorImage, p.uvs.count == p.positions.count,
+               let cg = UIImage(data: bytes)?.cgImage,
+               let tex = try? TextureResource(image: cg, options: .init(semantic: .color)) {
+                m.baseColor = .init(tint: .white, texture: .init(tex))
+            }
             m.metallic = .init(floatLiteral: p.metallic)
             m.roughness = .init(floatLiteral: max(0.15, p.roughness))
             m.faceCulling = .none
@@ -43,6 +52,12 @@ final class ModelLibrary {
             return ModelEntity(mesh: .generateBox(size: 0.1), materials: [SimpleMaterial()])
         }
         return ModelEntity(mesh: mesh, materials: materials)
+    }
+
+    /// Whether a model file ships with the app.
+    func has(_ name: String) -> Bool {
+        Bundle.main.url(forResource: name, withExtension: "glb", subdirectory: "Models") != nil
+            || Bundle.main.url(forResource: name, withExtension: "glb") != nil
     }
 
     /// Size across x of a model, in its own metres.

@@ -132,7 +132,10 @@ struct HowToView: View {
                 }
                 .padding(.vertical, 14)
                 Text("Solo: drones fly around the room. Turn around to find them; arrows at the screen edge point to drones you can't see. Shoot their red bolts out of the air.")
-                    .font(Theme.body(12)).foregroundStyle(Theme.text2).padding(.bottom, 6)
+                    .font(Theme.body(12)).foregroundStyle(Theme.text2).padding(.bottom, 4)
+                // required by the CC BY 4.0 licence of the arms model
+                Text("Gloved arms based on \"FPS AK-74m animations\" by Cransh (sketchfab.com/ccransh), CC BY 4.0.")
+                    .font(Theme.body(10)).foregroundStyle(Theme.text2.opacity(0.8)).padding(.bottom, 6)
             }
             .padding(.horizontal, 12)
             if showSettings { SettingsPanel(show: $showSettings) }

@@ -1,7 +1,8 @@
 import Foundation
 
 /// Minimal binary glTF 2.0 reader for the game's own models: float positions and normals, optional
-/// indices, node translation/rotation/scale or matrix, and PBR base colour / metallic / roughness factors.
+/// indices, node translation/rotation/scale or matrix, PBR base colour / metallic / roughness factors,
+/// TEXCOORD_0 and an embedded base colour image.
 public struct GLBModel {
     public struct Part {
         public var positions: [V3]
@@ -10,6 +11,10 @@ public struct GLBModel {
         public var color: SIMD4<Float>
         public var metallic: Float
         public var roughness: Float
+        /// TEXCOORD_0 (glTF convention: v grows downward), empty when the part has none.
+        public var uvs: [SIMD2<Float>] = []
+        /// Encoded PNG/JPEG bytes of the base colour texture, when the material has one embedded.
+        public var baseColorImage: Data? = nil
     }
     public var parts: [Part]
     public var boundsMin: V3
@@ -36,6 +41,16 @@ public struct GLBModel {
         let materials = j.arr("materials").compactMap { $0 as? JSON }
         let meshes = j.arr("meshes").compactMap { $0 as? JSON }
         let nodes = j.arr("nodes").compactMap { $0 as? JSON }
+        let textures = j.arr("textures").compactMap { $0 as? JSON }
+        let images = j.arr("images").compactMap { $0 as? JSON }
+
+        func imageData(_ textureIndex: Int) -> Data? {
+            guard let t = textures[safe: textureIndex], let img = images[safe: t.int("source", -1)],
+                  let v = views[safe: img.int("bufferView", -1)] else { return nil }
+            let start = bin.startIndex + v.int("byteOffset"), end = start + v.int("byteLength")
+            guard end <= bin.endIndex, start < end else { return nil }
+            return Data(bin[start..<end])
+        }
 
         func floats(_ ai: Int, _ comps: Int) throws -> [Float] {
             guard ai < accessors.count else { throw Failure.badAccessor }
@@ -90,15 +105,23 @@ public struct GLBModel {
                     if let nn = nrm, nn.count >= i * 3 + 3 { nor.append(norm3(transform(m, V3(nn[i * 3], nn[i * 3 + 1], nn[i * 3 + 2]), 0))) }
                 }
                 let idx = try (prim["indices"] as? NSNumber).map { try ints($0.intValue) } ?? (0..<UInt32(pos.count)).map { $0 }
+                var uvs: [SIMD2<Float>] = []
+                if let ta = attrs["TEXCOORD_0"] as? NSNumber {
+                    let t = try floats(ta.intValue, 2)
+                    if t.count == pos.count * 2 { uvs = (0..<pos.count).map { SIMD2(t[$0 * 2], t[$0 * 2 + 1]) } }
+                }
+                var texture: Data? = nil
                 var color = SIMD4<Float>(0.8, 0.8, 0.8, 1), metal: Float = 0, rough: Float = 0.6
                 if let mat = materials[safe: prim.int("material", -1)], let pbr = mat.obj("pbrMetallicRoughness") {
                     let f = pbr.arr("baseColorFactor").compactMap { ($0 as? NSNumber)?.floatValue }
                     if f.count == 4 { color = SIMD4(f[0], f[1], f[2], f[3]) }
                     metal = (pbr["metallicFactor"] as? NSNumber)?.floatValue ?? 1
                     rough = (pbr["roughnessFactor"] as? NSNumber)?.floatValue ?? 1
+                    if let bt = pbr.obj("baseColorTexture"), !uvs.isEmpty { texture = imageData(bt.int("index", -1)) }
                 }
                 if nor.count != pos.count { nor = flatNormals(pos, idx) }
-                parts.append(Part(positions: pos, normals: nor, indices: idx, color: color, metallic: metal, roughness: rough))
+                parts.append(Part(positions: pos, normals: nor, indices: idx, color: color, metallic: metal, roughness: rough,
+                                  uvs: uvs, baseColorImage: texture))
             }
         }
         if parts.isEmpty { lo = V3(0, 0, 0); hi = V3(0, 0, 0) }

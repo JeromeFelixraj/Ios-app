@@ -63,6 +63,7 @@ final class MatchController: NSObject, ObservableObject, ARSessionDelegate {
     private let vision = VisionTracker()
     private let cameraAnchor = AnchorEntity(.camera)
     private var gun: GunRig?
+    private var fovSet = false
     private let world = WorldFX()
     private let solo = SoloGame()
     private let pickups = PickupField()
@@ -174,6 +175,12 @@ final class MatchController: NSObject, ObservableObject, ARSessionDelegate {
     private func onFrame(_ frame: ARFrame) {
         guard running else { return }
         let m = frame.camera.transform
+        if !fovSet, let g = gun, arView.bounds.height > 1 {
+            // the screen shows the camera picture cropped to fill it; this is the field of view the player actually sees
+            let proj = frame.camera.projectionMatrix(for: .landscapeRight, viewportSize: arView.bounds.size, zNear: 0.01, zFar: 100)
+            let yScale = proj.columns.1.y
+            if yScale > 0.1 { g.setCameraFov(2 * atan(1 / yScale)); fovSet = true }
+        }
         camPos = V3(m.columns.3.x, m.columns.3.y, m.columns.3.z)
         camFwd = norm3(-V3(m.columns.2.x, m.columns.2.y, m.columns.2.z))
         camRight = norm3(V3(m.columns.0.x, m.columns.0.y, m.columns.0.z))
