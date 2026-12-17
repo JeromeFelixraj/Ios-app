@@ -152,6 +152,9 @@ final class AppModel: ObservableObject {
     func parsedServer() -> (String, UInt16)? {
         let raw = onlineServer.trimmingCharacters(in: .whitespaces)
         if raw.isEmpty { return nil }
+        // online server on a WebSocket, e.g. wss://prismrift.example.workers.dev
+        if raw.contains("://") { return (raw, 0) }
+        if raw.hasSuffix(".workers.dev") || raw.contains(".workers.dev/") { return ("wss://" + raw, 0) }
         if let colon = raw.lastIndex(of: ":"), !raw.hasPrefix("["), let p = UInt16(raw[raw.index(after: colon)...]) {
             return (String(raw[..<colon]), p)
         }

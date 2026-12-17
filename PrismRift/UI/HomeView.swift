@@ -193,7 +193,7 @@ struct SettingsPanel: View {
                     }
                     VStack(alignment: .leading, spacing: 6) {
                         Text("ONLINE SERVER").font(Theme.label(11, .heavy)).foregroundStyle(Theme.text2)
-                        TextField("", text: $app.onlineServer, prompt: Text("host or host:port").foregroundColor(.white.opacity(0.4)))
+                        TextField("", text: $app.onlineServer, prompt: Text("wss://… or host:port").foregroundColor(.white.opacity(0.4)))
                             .font(Theme.label(14, .heavy)).foregroundStyle(.white)
                             .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
                             .submitLabel(.done)

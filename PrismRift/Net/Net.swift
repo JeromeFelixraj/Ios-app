@@ -143,14 +143,26 @@ final class GameClient {
     private var ready = false
     private var lastHeard = Date()
     private var pinger: DispatchSourceTimer?
+    /// True when talking to the online server over a WebSocket: one JSON object per text message.
+    private var ws = false
 
+    /// `host` is an IP or name for a plain TCP room, or a ws:// / wss:// URL for the online server.
     func connect(host: String, port: UInt16 = Rules.port, first: JSON, failMsg: String, onFail: @escaping (String) -> Void) {
-        let params = NWParameters.tcp
-        if let tcp = params.defaultProtocolStack.transportProtocol as? NWProtocolTCP.Options {
-            tcp.noDelay = true
-            tcp.connectionTimeout = 6
+        let c: NWConnection
+        let tcp = NWProtocolTCP.Options()
+        tcp.noDelay = true
+        tcp.connectionTimeout = 6
+        if host.contains("://"), let url = URL(string: host) {
+            ws = true
+            let params = NWParameters(tls: url.scheme == "wss" ? NWProtocolTLS.Options() : nil, tcp: tcp)
+            let wsOpts = NWProtocolWebSocket.Options()
+            wsOpts.autoReplyPing = true
+            params.defaultProtocolStack.applicationProtocols.insert(wsOpts, at: 0)
+            c = NWConnection(to: .url(url), using: params)
+        } else {
+            c = NWConnection(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: port) ?? NWEndpoint.Port(rawValue: Rules.port)!,
+                             using: NWParameters(tls: nil, tcp: tcp))
         }
-        let c = NWConnection(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: port) ?? NWEndpoint.Port(rawValue: Rules.port)!, using: params)
         conn = c
         c.stateUpdateHandler = { [weak self] state in
             guard let self else { return }
@@ -193,6 +205,7 @@ final class GameClient {
     }
 
     private func receive(_ carry: Data) {
+        if ws { receiveMessage(); return }
         var buffer = carry
         conn?.receive(minimumIncompleteLength: 1, maximumLength: 256 * 1024) { [weak self] data, _, done, error in
             guard let self else { return }
@@ -204,6 +217,29 @@ final class GameClient {
         }
     }
 
+    private func receiveMessage() {
+        conn?.receiveMessage { [weak self] data, _, _, error in
+            guard let self else { return }
+            if let data, !data.isEmpty {
+                self.lastHeard = Date()
+                var buffer = data
+                buffer.append(0x0A)
+                let msgs = Wire.takeLines(&buffer).compactMap(Wire.decode).filter { $0.str("t") != "pong" }
+                if !msgs.isEmpty { DispatchQueue.main.async { msgs.forEach { self.onMessage($0) } } }
+            }
+            if error != nil { self.lost(); return }
+            self.receiveMessage()
+        }
+    }
+
+    private func frame(_ o: JSON) -> (Data, NWConnection.ContentContext) {
+        guard ws else { return (Wire.encode(o), .defaultMessage) }
+        var d = Wire.encode(o)
+        if d.last == 0x0A { d.removeLast() }
+        let meta = NWProtocolWebSocket.Metadata(opcode: .text)
+        return (d, NWConnection.ContentContext(identifier: "msg", metadata: [meta]))
+    }
+
     private func lost() {
         guard !closed else { return }
         closed = true
@@ -212,7 +248,8 @@ final class GameClient {
     }
 
     func send(_ o: JSON) {
-        conn?.send(content: Wire.encode(o), completion: .contentProcessed { _ in })
+        let (d, ctx) = frame(o)
+        conn?.send(content: d, contentContext: ctx, isComplete: true, completion: .contentProcessed { _ in })
     }
 
     /// Close without firing onDisconnected. Pass `leave` to free the seat at once.
@@ -222,7 +259,8 @@ final class GameClient {
         guard let c = conn else { return }
         conn = nil
         if leave && ready {
-            c.send(content: Wire.encode(["t": "leave"]), completion: .contentProcessed { _ in c.cancel() })
+            let (d, ctx) = frame(["t": "leave"])
+            c.send(content: d, contentContext: ctx, isComplete: true, completion: .contentProcessed { _ in c.cancel() })
         } else {
             c.cancel()
         }
